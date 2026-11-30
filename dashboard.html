@@ -227,7 +227,23 @@
   .upd-vers b{color:var(--txt2);font-weight:500;margin-left:6px}
   .upd-vers b.link{cursor:pointer}
   .upd-vers b.link:hover{text-decoration:underline}
-  .upd-bar{margin-top:12px}
+  .upd-bar{margin-top:12px;height:8px;border-radius:4px}
+  .upd-bar i{background:var(--ok)}
+  /* карточка дышит состоянием: зелёная рамка — готово к установке,
+     красная — ошибка; во время скачивания полоска «ползёт» полосатая */
+  .upd-card.st-ready{border-color:color-mix(in srgb,var(--ok) 45%,var(--border))}
+  .upd-card.st-error{border-color:color-mix(in srgb,var(--bad) 45%,var(--border))}
+  .upd-card.st-busy .upd-bar i{
+    background-image:linear-gradient(45deg,rgba(255,255,255,.28) 25%,transparent 25%,
+      transparent 50%,rgba(255,255,255,.28) 50%,rgba(255,255,255,.28) 75%,transparent 75%);
+    background-size:14px 14px;animation:updstripes .9s linear infinite}
+  @keyframes updstripes{to{background-position:14px 0}}
+  @media (prefers-reduced-motion:reduce){
+    .upd-card.st-busy .upd-bar i{animation:none;background-image:none}}
+  .upd-bar-lbl{margin-top:6px;font:11.5px var(--mono);color:var(--dim)}
+  .btn.accent{background:var(--ok);border-color:var(--ok);color:#0b0b0c;font-weight:600}
+  html.light .btn.accent{color:#fff}
+  .btn.accent:hover:not(:disabled){background:var(--ok);border-color:var(--ok);filter:brightness(1.1)}
   .upd-actions{display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap}
 
   /* большая заглушка «измерений нет» */
@@ -845,6 +861,7 @@ try{if(localStorage.getItem("stt_lang")==="en"){document.documentElement.lang="e
       <div><span data-i18n="upd_latest">Последняя на GitHub</span><b id="updLast" data-i18n-tip="upd_last_tip" title="страница релиза на GitHub">—</b></div>
     </div>
     <div class="pbar upd-bar" id="updBarWrap" style="display:none"><i id="updBar"></i></div>
+    <div class="upd-bar-lbl" id="updBarLbl" style="display:none"></div>
     <div class="upd-actions">
       <button class="btn" id="updCheckBtn" data-i18n="upd_check">Проверить обновления</button>
       <button class="foot-btn" id="updCancelBtn" type="button" style="display:none" data-i18n="upd_cancel">отмена загрузки</button>
@@ -1048,6 +1065,7 @@ ru: {
   upd_auto:"автообновление", upd_on:"вкл", upd_off:"выкл",
   upd_auto_tip:"Проверять и скачивать обновления автоматически (при запуске и раз в сутки)",
   upd_cur_tip:"открыть сайт программы", upd_last_tip:"страница релиза на GitHub",
+  upd_of:"из", upd_mb:"МБ",
   upd_s_idle:"ещё не проверяли — нажмите «Проверить»", upd_s_checking:"проверяю обновления…",
   upd_s_available:v=>"доступна "+v+" — скачиваю…", upd_s_uptodate:"у вас последняя версия",
   upd_s_dev:"dev-сборка — сравнение версий недоступно",
@@ -1165,6 +1183,7 @@ en: {
   upd_auto:"auto-update", upd_on:"on", upd_off:"off",
   upd_auto_tip:"Check and download updates automatically (at startup and once a day)",
   upd_cur_tip:"open the project site", upd_last_tip:"release page on GitHub",
+  upd_of:"of", upd_mb:"MB",
   upd_s_idle:"not checked yet — press “Check”", upd_s_checking:"checking for updates…",
   upd_s_available:v=>v+" is available — downloading…", upd_s_uptodate:"you are on the latest version",
   upd_s_dev:"dev build — version comparison is unavailable",
@@ -2948,12 +2967,30 @@ function renderUpdate(){
   if (stat.className !== statCls) stat.className = statCls;
   if (stat.textContent !== txt) { stat.textContent = txt; stat.title = txt; }
 
-  // прогресс скачивания
+  // карточка и кнопки дышат состоянием: рамка зелёная, когда обновление
+  // скачано и ждёт клика; кнопка установки — акцентная
+  const card = $("updCard");
+  const cardCls = "card upd-card" +
+    (u.state === "ready" ? " st-ready" : u.state === "error" ? " st-error" :
+     (u.state === "checking" || u.state === "downloading" || u.state === "applying") ? " st-busy" : "");
+  if (card.className !== cardCls) card.className = cardCls;
+
+  // прогресс скачивания: полоска + сколько мегабайт ушло
   if (u.state === "downloading"){
     $("updBarWrap").style.display = "block";
     $("updBar").style.width = Math.round((u.frac||0)*100) + "%";
+    const lbl = $("updBarLbl");
+    if (u.total > 0){
+      lbl.textContent = (u.recv/1048576).toFixed(1) + " " + t("upd_of") + " " +
+        (u.total/1048576).toFixed(1) + " " + t("upd_mb") + " · " + Math.round((u.frac||0)*100) + "%";
+      lbl.style.display = "block";
+    } else {
+      lbl.textContent = (u.recv/1048576).toFixed(1) + " " + t("upd_mb");
+      lbl.style.display = "block";
+    }
   } else {
     $("updBarWrap").style.display = "none";
+    $("updBarLbl").style.display = "none";
   }
 
   // кнопки по фазам: проверка доступна всегда, кроме занятых фаз
@@ -2963,6 +3000,7 @@ function renderUpdate(){
   setShown($("updCheckBtn"), u.state !== "ready");
   setShown($("updCancelBtn"), u.state === "downloading");
   setShown($("updRestartBtn"), u.state === "ready");
+  $("updRestartBtn").classList.toggle("accent", u.state === "ready");
 
   // тумблер автообновления (текст меняем только по факту — иначе
   // постоянная перезапись текстового узла ломает клики по кнопке)

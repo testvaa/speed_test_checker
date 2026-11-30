@@ -213,7 +213,7 @@ function Footer() {
   return (
     <footer className="relative z-20 mt-5 border-t border-line bg-base pb-11 pt-7">
       <div className="flex w-full flex-wrap items-center gap-x-[18px] gap-y-2 px-(--pad-x) font-mono text-[12.5px] text-dimmer">
-        <span>Speed Test Tray · v1.7.0 · Windows / macOS / Linux · RU / EN</span>
+        <span>Speed Test Tray · v1.7.1 · Windows / macOS / Linux · RU / EN</span>
         <a className={a} href={GH}>GitHub</a>
         <a className={a} href={GH + "/releases"}>Релизы</a>
         <a className={a} href={GH + "/issues"}>Issues</a>
