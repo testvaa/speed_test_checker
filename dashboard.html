@@ -225,6 +225,8 @@
   .upd-vers{display:flex;gap:20px;flex-wrap:wrap;margin-top:10px;
     font:12px var(--mono);color:var(--dim)}
   .upd-vers b{color:var(--txt2);font-weight:500;margin-left:6px}
+  .upd-vers b.link{cursor:pointer}
+  .upd-vers b.link:hover{text-decoration:underline}
   .upd-bar{margin-top:12px}
   .upd-actions{display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap}
 
@@ -839,8 +841,8 @@ try{if(localStorage.getItem("stt_lang")==="en"){document.documentElement.lang="e
         data-i18n-tip="upd_auto_tip" title="Проверять и скачивать обновления автоматически"></button>
     </div>
     <div class="upd-vers">
-      <div><span data-i18n="upd_current">Текущая версия</span><b id="updCur">—</b></div>
-      <div><span data-i18n="upd_latest">Последняя на GitHub</span><b id="updLast">—</b></div>
+      <div><span data-i18n="upd_current">Текущая версия</span><b id="updCur" class="link" data-i18n-tip="upd_cur_tip" title="открыть сайт программы">—</b></div>
+      <div><span data-i18n="upd_latest">Последняя на GitHub</span><b id="updLast" data-i18n-tip="upd_last_tip" title="страница релиза на GitHub">—</b></div>
     </div>
     <div class="pbar upd-bar" id="updBarWrap" style="display:none"><i id="updBar"></i></div>
     <div class="upd-actions">
@@ -1045,10 +1047,11 @@ ru: {
   upd_check:"Проверить обновления", upd_cancel:"отмена загрузки", upd_restart:"↻ Перезапустить и обновить",
   upd_auto:"автообновление", upd_on:"вкл", upd_off:"выкл",
   upd_auto_tip:"Проверять и скачивать обновления автоматически (при запуске и раз в сутки)",
+  upd_cur_tip:"открыть сайт программы", upd_last_tip:"страница релиза на GitHub",
   upd_s_idle:"ещё не проверяли — нажмите «Проверить»", upd_s_checking:"проверяю обновления…",
   upd_s_available:v=>"доступна "+v+" — скачиваю…", upd_s_uptodate:"у вас последняя версия",
   upd_s_dev:"dev-сборка — сравнение версий недоступно",
-  upd_s_downloading:p=>"скачиваю обновление… "+p, upd_s_ready:v=>"обновление "+v+" скачано — ждёт перезапуска",
+  upd_s_downloading:p=>"скачиваю обновление… "+p, upd_s_ready:v=>"обновление "+v+" скачано — нажмите «↻ Перезапустить и обновить»",
   upd_s_applying:"перезапускаюсь…",
   upd_m_title:"Перезапустить и обновить?",
   upd_m_text:"Приложение закроется и откроется уже обновлённым. Дашборд на несколько секунд потеряет связь и восстановится сам.",
@@ -1161,10 +1164,11 @@ en: {
   upd_check:"Check for updates", upd_cancel:"cancel download", upd_restart:"↻ Restart and update",
   upd_auto:"auto-update", upd_on:"on", upd_off:"off",
   upd_auto_tip:"Check and download updates automatically (at startup and once a day)",
+  upd_cur_tip:"open the project site", upd_last_tip:"release page on GitHub",
   upd_s_idle:"not checked yet — press “Check”", upd_s_checking:"checking for updates…",
   upd_s_available:v=>v+" is available — downloading…", upd_s_uptodate:"you are on the latest version",
   upd_s_dev:"dev build — version comparison is unavailable",
-  upd_s_downloading:p=>"downloading update… "+p, upd_s_ready:v=>"update "+v+" downloaded — waiting for restart",
+  upd_s_downloading:p=>"downloading update… "+p, upd_s_ready:v=>"update "+v+" downloaded — click “↻ Restart and update”",
   upd_s_applying:"restarting…",
   upd_m_title:"Restart and update?",
   upd_m_text:"The app will close and reopen updated. The dashboard will lose connection for a few seconds and recover on its own.",
@@ -2921,8 +2925,10 @@ $("mOk").addEventListener("click", async () => {
 function renderUpdate(){
   setText($("updCur"), (st && st.version) ? st.version : "—");
   const u = st && st.update;
-  if (!u){ setText($("updLast"), "—"); return; }
+  if (!u){ setText($("updLast"), "—"); $("updLast").classList.remove("link"); return; }
   setText($("updLast"), u.latest ? u.latest : "—");
+  // ссылка на релиз появляется после первой проверки; до неё клик не активен
+  $("updLast").classList.toggle("link", !!u.releaseUrl);
 
   // статусная строка по фазе
   let cls = "", txt = "";
@@ -2995,6 +3001,14 @@ $("updAutoBtn").addEventListener("click", async () => {
       body: JSON.stringify({enabled: on})});
   }catch(e){}
   clearTimeout(pollTimer); tick();
+});
+
+// клик по версии: текущая открывает сайт-лендинг, последняя — страницу релиза
+const LANDING_URL = "https://testvaa.github.io/speed_test_checker/";
+$("updCur").addEventListener("click", () => { window.open(LANDING_URL, "_blank", "noopener"); });
+$("updLast").addEventListener("click", () => {
+  const url = st && st.update && st.update.releaseUrl;
+  if (url) window.open(url, "_blank", "noopener");
 });
 
 // перезапуск — только через подтверждение-модалку

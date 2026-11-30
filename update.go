@@ -549,6 +549,7 @@ func downloadFile(ctx context.Context, url, dst string, prog func(frac float64, 
 		return "", err
 	}
 	defer f.Close()
+	hideUpdateFile(dst + ".part") // скрытый .part переименуется в скрытый .new
 
 	buf := make([]byte, 512<<10)
 	var got int64
@@ -638,10 +639,12 @@ func swapBinary(dst string) error {
 		if err := os.Rename(exe, old); err != nil {
 			return err
 		}
+		hideUpdateFile(old) // старый бинарник не должен бросаться в глаза
 		if err := os.Rename(dst, exe); err != nil {
 			_ = os.Rename(old, exe) // откат на место
 			return err
 		}
+		unhideUpdateFile(exe) // .new был скрытым — не оставлять exe невидимым
 	}
 	return spawnRestarter(exe)
 }
@@ -662,6 +665,7 @@ func spawnRestarter(exe string) error {
 		if err := os.WriteFile(bat, []byte(script), 0o644); err != nil {
 			return err
 		}
+		hideUpdateFile(bat) // мелькнёт на секунду в папке — пусть будет скрыт
 		cmd = exec.Command(bat) // CreateProcess сам запускает .cmd через cmd.exe
 	} else {
 		script := fmt.Sprintf(`sleep 3; exec "%s"`, exe)

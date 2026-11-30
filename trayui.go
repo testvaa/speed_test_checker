@@ -413,6 +413,11 @@ func (u *TrayUI) buildSettings() {
 	setRoot.AddSeparator()
 	verLine := setRoot.AddSubMenuItem(T("tray_version", version), "")
 	u.reg(verLine, func() string { return T("tray_version", version) }, nil)
+	go func() {
+		for range verLine.ClickedCh {
+			openBrowser(landingURL) // клик по версии — открыть лендинг
+		}
+	}()
 
 	u.mUpdCheck = setRoot.AddSubMenuItem(T("tray_upd_check"), "")
 	u.reg(u.mUpdCheck, func() string { return T("tray_upd_check") }, nil)

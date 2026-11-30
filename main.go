@@ -36,6 +36,10 @@ type app struct {
 // -ldflags "-X main.version=vX.Y.Z" (см. .github/workflows/release.yml).
 var version = "dev"
 
+// landingURL — сайт-лендинг проекта (GitHub Pages): открывается по клику
+// на версию в трее и на дашборде.
+const landingURL = "https://testvaa.github.io/speed_test_checker/"
+
 func main() {
 	once := flag.Bool("once", false, T("flag_once"))
 	netmon := flag.Bool("netmon", false, T("flag_netmon"))

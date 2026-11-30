@@ -148,7 +148,7 @@ export function Badges() {
     ["Go", " · один бинарник"],
     ["Windows", " 10 / 11"],
     ["Cloudflare", " speed test API"],
-    ["v1.6.0", ""],
+    ["v1.7.0", ""],
     ["127.0.0.1:8787", " — дашборд"],
     ["CC BY-NC 4.0", ""],
   ];
