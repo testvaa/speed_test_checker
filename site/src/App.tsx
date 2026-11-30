@@ -11,9 +11,10 @@ const DL_LIN = GH + "/releases/latest/download/SpeedTestTray-linux-x64";
 function Header() {
   return (
     <header className="sticky top-0 z-50 border-b border-line bg-[rgba(11,11,12,.86)] backdrop-blur-[8px]">
-      <div className="mx-auto max-w-[960px] px-5">
-        <nav className="flex items-center gap-[22px] py-3.5">
-          <a className="flex items-center gap-2.5 text-[15px] font-semibold tracking-[.2px] no-underline" href="#">
+      {/* те же поля, что у секций (--pad-x), чтобы логотип стоял вровень с заголовком */}
+      <div className="w-full px-(--pad-x)">
+        <nav aria-label="Основная навигация" className="flex items-center gap-[22px] py-3.5">
+          <a className="flex items-center gap-2.5 text-[15px] font-semibold tracking-[.2px] whitespace-nowrap no-underline" href="#">
             <span className="h-[9px] w-[9px] rounded-full bg-ok shadow-[0_0_10px_var(--color-ok)] animate-glow-pulse" />
             Speed Test Tray
           </a>
@@ -24,6 +25,8 @@ function Header() {
             <a className="text-[13.5px] text-dim no-underline hover:text-txt" href="#start">Быстрый старт</a>
             <a className="text-[13.5px] text-dim no-underline hover:text-txt" href={GH}>GitHub</a>
           </div>
+          {/* на узких экранах из меню остаётся только ссылка на репозиторий */}
+          <a className="ml-auto text-[13.5px] text-dim no-underline hover:text-txt min-[640px]:hidden" href={GH}>GitHub</a>
         </nav>
       </div>
     </header>
@@ -50,8 +53,14 @@ const solutionFeatures = [
   { title: "Консольные режимы", description: "-once — полный отчёт в консоль без трея, -netmon — диагностика монитора трафика." },
 ];
 
+// чип кода переносится целиком; если не помещается — ломается внутри, а не
+// вылезает за край карточки. vertical-align поднимает коробку чипа так, чтобы
+// её центр совпадал с центром строки текста (без этого чип на 2–3 px ниже)
 const Code = ({ children }: { children: React.ReactNode }) => (
-  <code className="rounded-md border border-[#292930] bg-[#1c1c20] px-1.5 py-0.5 font-mono text-[12.5px] text-[#cfcfd4]">
+  <code
+    translate="no"
+    className="inline-block max-w-full rounded-md border border-[#292930] bg-[#1c1c20] px-1.5 py-0.5 font-mono text-[12.5px] break-all align-[2.5px] text-[#cfcfd4] [box-decoration-break:clone]"
+  >
     {children}
   </code>
 );
@@ -96,18 +105,18 @@ const details: [string, React.ReactNode][] = [
   ["Лицензия", <a key="lic" className="text-[#7ce3b8] no-underline" href="https://creativecommons.org/licenses/by-nc/4.0/deed.ru">CC BY-NC 4.0</a>],
 ];
 
-const DetailsTable = () => (
-  <Card className="w-full text-left">
-    <table className="w-full border-collapse text-[13.5px]">
-      <tbody>
-        {details.map(([k, v]) => (
-          <tr key={k as string}>
-            <td className="whitespace-nowrap border-b border-[#1c1c20] py-2.5 pl-0 pr-3 align-top text-dim">{k}</td>
-            <td className="border-b border-[#1c1c20] py-2.5 align-top font-mono text-[12.5px] text-[#cfcfd4]">{v}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+// пары «ключ — значение»: от 768px в две колонки, на узких экранах ключ
+// стоит подписью над значением (см. .details-list в index.css)
+const DetailsList = () => (
+  <Card className="w-full p-4 text-left sm:p-[22px]">
+    <dl className="details-list">
+      {details.map(([k, v]) => (
+        <div key={k as string} className="details-row">
+          <dt>{k}</dt>
+          <dd>{v}</dd>
+        </div>
+      ))}
+    </dl>
   </Card>
 );
 
@@ -135,13 +144,14 @@ const sections: SGSection[] = [
     badge: "статистика",
     title: "Статистика вместо ощущений",
     align: "center",
+    size: "lg",
     description: (
       <>Speed Test Tray живёт в трее и собирает всё это сам. Дашборд поднимается на <Code>127.0.0.1:8787</Code> и
         открывается из меню трея — только с вашего компьютера, наружу ничего не торчит. Ниже — как он выглядит
         (демо-данные).</>
     ),
     children: (
-      <div className="space-y-8">
+      <div className="sg-demo space-y-8">
         <DashboardDemo />
         <Benefits />
       </div>
@@ -171,6 +181,7 @@ const sections: SGSection[] = [
     badge: "быстрый старт",
     title: "Три шага до первого замера",
     align: "center",
+    size: "md",
     features: startFeatures,
   },
   {
@@ -178,7 +189,8 @@ const sections: SGSection[] = [
     badge: "под капотом",
     title: "Технические детали и настройки",
     align: "left",
-    children: <DetailsTable />,
+    size: "lg",
+    children: <DetailsList />,
   },
   {
     id: "download",
@@ -200,8 +212,8 @@ function Footer() {
   const a = "text-dim no-underline hover:text-txt";
   return (
     <footer className="relative z-20 mt-5 border-t border-line bg-base pb-11 pt-7">
-      <div className="mx-auto flex max-w-[960px] flex-wrap items-center gap-[18px] px-5 font-mono text-[12.5px] text-dimmer">
-        <span>Speed Test Tray · v1.5.0 · Windows / macOS / Linux · RU / EN</span>
+      <div className="flex w-full flex-wrap items-center gap-x-[18px] gap-y-2 px-(--pad-x) font-mono text-[12.5px] text-dimmer">
+        <span>Speed Test Tray · v1.6.0 · Windows / macOS / Linux · RU / EN</span>
         <a className={a} href={GH}>GitHub</a>
         <a className={a} href={GH + "/releases"}>Релизы</a>
         <a className={a} href={GH + "/issues"}>Issues</a>

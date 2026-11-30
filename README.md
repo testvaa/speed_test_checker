@@ -289,6 +289,12 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o SpeedTestTray.exe .
 Флаг `-H=windowsgui` убирает консольное окно (только Windows). Иконки трея
 сгенерированы в `icons/` и встроены в exe; перегенерация: `go run ./scripts/genicons`.
 
+Иконка exe (`assets/app.ico`, ракета) перегенерируется скриптом
+`node scripts/genappicon.mjs assets/app.ico` (нужен Node.js). В exe её
+встраивает [go-winres](https://github.com/tc-hib/go-winres) при сборке в CI —
+там же в свойства файла прошивается версия из тега релиза
+(CompanyName / ProductVersion / FileVersion и описание).
+
 ## Платформы
 
 | Платформа | Сборка | Примечания |
@@ -333,7 +339,9 @@ dashboard.html — страница дашборда, встраивается �
 site/          — исходники лендинга (React + Tailwind + Vite)
 docs/          — собранный лендинг для GitHub Pages
 icons/         — встроенные иконки трея
-scripts/genicons — генератор иконок
+assets/        — иконка exe (app.ico, не встраивается в exe как ресурс go:embed)
+scripts/genicons    — генератор иконок трея
+scripts/genappicon.mjs — генератор иконки exe (Node.js)
 ```
 
 ## Лендинг (site/)

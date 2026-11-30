@@ -15,21 +15,23 @@ export function DashboardDemo() {
   return (
     <div className="flex flex-col gap-3 rounded-2xl border border-line bg-panel2 p-[18px]">
       <div className="text-center font-mono text-[11.5px] text-dimmer">
-        // демо дашборда v1.5 — данные сгенерированы для примера
+        // демо дашборда v1.6 — данные сгенерированы для примера
       </div>
 
-      {/* шапка */}
-      <div className="flex items-center gap-3 rounded-xl border border-line bg-panel px-4 py-3.5">
-        <div className="flex h-[34px] w-[34px] items-center justify-center rounded-[9px] bg-[#1d1d21]">
+      {/* шапка: на узких экранах скорость переходит на свою строку */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line bg-panel px-4 py-3.5">
+        <div className="flex h-[34px] w-[34px] flex-none items-center justify-center rounded-[9px] bg-[#1d1d21]">
           <span className="h-[9px] w-[9px] rounded-full bg-ok shadow-[0_0_10px_var(--color-ok)] animate-glow-pulse" />
         </div>
-        <div>
-          <div className="text-[16px] font-semibold">Мониторинг сети</div>
-          <div className="mt-0.5 font-mono text-xs text-dim">
+        {/* строка заголовка той же высоты (30px), что цифра скорости справа, и тот же
+            отступ до второй строки — вторые строки обоих блоков стоят на одной линии */}
+        <div className="min-w-0 flex-1">
+          <div className="text-[16px] leading-[30px] font-semibold">Мониторинг сети</div>
+          <div className="mt-1.5 font-mono text-xs text-dim">
             SpeedTestTray · <b className="font-medium text-[#cfcfd4]">Cloudflare</b> · каждые 10 мин
           </div>
         </div>
-        <div className="ml-auto text-right">
+        <div className="w-full whitespace-nowrap sm:ml-auto sm:w-auto sm:text-right">
           <div className="font-mono text-[30px] font-semibold leading-none text-shadow-[0_0_16px_rgba(255,255,255,.25)]">
             87.4<span className="text-[13px] font-normal text-dim"> ↓ Мбит/с</span>
           </div>
@@ -68,11 +70,11 @@ export function DashboardDemo() {
               <span className="min-w-0 flex-1 truncate text-[#e3e3e7]">
                 {r.loc}<span className="ml-1.5 text-[10.5px] text-dimmer">{r.colo}</span>
               </span>
-              <span className="w-[34px] text-right text-dimmer">×{r.n}</span>
-              <span className="w-[74px] text-right" style={{ color: zoneColor[r.zone] }}>
+              <span className="w-[34px] flex-none text-right text-dimmer">×{r.n}</span>
+              <span className="w-[74px] flex-none text-right" style={{ color: zoneColor[r.zone] }}>
                 ↓ {r.avg.toFixed(1)}
               </span>
-              <span className="w-[52px] text-right text-[11.5px] text-dimmer">{r.ping} мс</span>
+              <span className="w-[52px] flex-none whitespace-nowrap text-right text-[11.5px] text-dimmer">{r.ping} мс</span>
             </div>
           ))}
         </div>
@@ -82,16 +84,16 @@ export function DashboardDemo() {
         </div>
       </div>
 
-      {/* история */}
+      {/* история: на узких экранах колонка локации скрыта, чтобы помещались шкала и цифры */}
       <div className="rounded-xl border border-line bg-panel px-4 py-3.5">
         <div className="mb-2 text-xs text-dim">История проверок — локация · скорость · длительность</div>
         {demoHist.map((h) => {
           const fill = Math.max(1, Math.round((h.down / MAXD) * TICKS));
           return (
-            <div key={h.tm} className="flex items-center gap-3 border-b border-[#1c1c20] py-2 font-mono text-[12.5px] last:border-0">
-              <span className="w-[58px] text-dimmer">{h.tm}</span>
-              <span className="w-[86px] overflow-hidden text-ellipsis whitespace-nowrap text-[#a9a9b0]">{h.loc}</span>
-              <div className="flex h-3.5 min-w-10 flex-1 items-center gap-[2px]">
+            <div key={h.tm} className="flex items-center gap-2 border-b border-[#1c1c20] py-2 font-mono text-[12.5px] last:border-0 sm:gap-3">
+              <span className="w-[58px] flex-none whitespace-nowrap text-dimmer">{h.tm}</span>
+              <span className="hidden w-[86px] flex-none overflow-hidden text-ellipsis whitespace-nowrap text-[#a9a9b0] min-[480px]:inline-block">{h.loc}</span>
+              <div className="flex h-3.5 min-w-8 flex-1 items-center gap-[2px] sm:min-w-10">
                 {Array.from({ length: TICKS }, (_, i) => (
                   <i
                     key={i}
@@ -108,8 +110,8 @@ export function DashboardDemo() {
                   />
                 ))}
               </div>
-              <span className="w-[66px] text-right" style={{ color: zoneColor[h.zone] }}>↓ {h.down.toFixed(1)}</span>
-              <span className="w-[34px] text-right text-[11.5px] text-dimmer">{h.dur} с</span>
+              <span className="w-[62px] flex-none whitespace-nowrap text-right sm:w-[66px]" style={{ color: zoneColor[h.zone] }}>↓ {h.down.toFixed(1)}</span>
+              <span className="w-[34px] flex-none whitespace-nowrap text-right text-[11.5px] text-dimmer">{h.dur} с</span>
             </div>
           );
         })}
@@ -146,12 +148,13 @@ export function Badges() {
     ["Go", " · один бинарник"],
     ["Windows", " 10 / 11"],
     ["Cloudflare", " speed test API"],
-    ["v1.5.0", ""],
+    ["v1.6.0", ""],
     ["127.0.0.1:8787", " — дашборд"],
     ["CC BY-NC 4.0", ""],
   ];
+  // max-w-lg: ряд переносится ровно по три бейджа, а не 5 + 1
   return (
-    <div className="flex flex-wrap gap-2">
+    <div className="sg-badges flex max-w-lg flex-wrap gap-2">
       {b.map(([k, v]) => (
         <span key={k} className="rounded-md border border-line bg-panel px-[9px] py-1 font-mono text-[11.5px] font-medium text-dim">
           <i className="not-italic text-[#c5c5cb]">{k}</i>{v}

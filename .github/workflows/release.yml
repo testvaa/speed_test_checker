@@ -29,6 +29,21 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # иконка и версия из тега в свойствах exe (только Windows):
+      # go-winres пишет rsrc_windows_amd64.syso, линкер подхватывает его сам
+      - name: Windows resources (icon, version info)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          go install github.com/tc-hib/go-winres@v0.3.3
+          V="${GITHUB_REF_NAME#v}"
+          "$(go env GOPATH)/bin/go-winres" simply \
+            --icon assets/app.ico \
+            --product-name "Speed Test Tray" \
+            --file-description "Speed Test Tray — монитор скорости интернета" \
+            --original-filename SpeedTestTray.exe \
+            --copyright "CC BY-NC 4.0" \
+            --product-version "$V" --file-version "$V"
       - run: go test ./...
       - run: go build -trimpath ${{ matrix.flags }} -o ${{ matrix.asset }} .
       - uses: actions/upload-artifact@v4

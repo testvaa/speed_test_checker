@@ -5,6 +5,7 @@ SpeedTestTray.exe.old
 SpeedTestTray.exe.new
 SpeedTestTray.exe.new.part
 SpeedTestTray.exe.restart.cmd
+*.syso
 config.json
 traffic.json
 *.log

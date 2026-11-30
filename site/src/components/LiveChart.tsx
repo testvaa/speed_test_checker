@@ -103,10 +103,18 @@ export function SessionChart() {
 /** График «скорость по часам суток»: X — час 0..24, Y — Мбит/с (как в дашборде). */
 export function HoursChart({ avg, cnt, bad }: { avg: number[]; cnt: number[]; bad: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  // ширина берётся у контейнера: когда она меняется (поворот, ресайз),
+  // график перерисовывается, а не растягивается
+  const [w, setW] = useState(0);
+  useEffect(() => {
+    const ro = new ResizeObserver(([entry]) => setW(Math.round(entry.contentRect.width)));
+    if (ref.current?.parentElement) ro.observe(ref.current.parentElement);
+    return () => ro.disconnect();
+  }, []);
   useEffect(() => {
     const c = ref.current!;
     const dpr = window.devicePixelRatio || 1;
-    const W = c.parentElement?.clientWidth ?? 600, H = 230;
+    const W = w || c.parentElement?.clientWidth || 600, H = 230;
     c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
     c.style.height = H + "px";
     const ctx = c.getContext("2d")!;
@@ -176,6 +184,6 @@ export function HoursChart({ avg, cnt, bad }: { avg: number[]; cnt: number[]; ba
       ctx.beginPath(); ctx.arc(X(h), Y(v), 3.2, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
     }
-  }, [avg, cnt, bad]);
+  }, [avg, cnt, bad, w]);
   return <canvas ref={ref} className="block h-[230px] w-full" />;
 }

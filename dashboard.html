@@ -578,6 +578,34 @@
     border-radius:8px;color:var(--txt2);font:13px var(--sans);padding:8px 12px}
   .chat-row input:focus{outline:none;border-color:var(--border2)}
   .chat-row input:disabled{opacity:.5}
+
+  /* ── Узкие экраны: строки перестраиваются, а не обрезаются ──────────
+     Порог 640px: ниже него фиксированные колонки истории (время + дата +
+     локация + две скорости + длительность ≈ 550px) не помещаются в карточку. */
+  @media(max-width:640px){
+    /* история: шкала уходит на свою строку, дата и длительность прячутся */
+    .row{gap:6px;flex-wrap:wrap}
+    .r-time{width:auto;min-width:56px}
+    .r-val{width:68px}
+    .r-date,.r-extra{display:none}
+    .r-loc{flex:1 1 60px;min-width:0}
+    .r-bar{flex:1 1 100%;min-width:0;order:10}
+    .r-err{flex:1 1 100%;order:11}
+    /* процессы: хосты прячутся, имя забирает освободившуюся ширину */
+    .pr-name{flex:1 1 auto;min-width:0;max-width:none}
+    .pr-hosts{display:none}
+    /* соединения: адрес переходит на свою строку, протокол жмётся к имени */
+    .cn-row{flex-wrap:wrap}
+    .cn-proto{width:auto}
+    .cn-remote{flex:1 1 100%}
+    /* ретро-виджет и сетка результатов не шире карточки */
+    .nd-retro{width:100%;max-width:250px}
+    .nd-grid{min-width:0}
+  }
+  /* совсем узкие экраны: в списке процессов остаются имя и скорость */
+  @media(max-width:420px){
+    .pr-conns{display:none}
+  }
 </style>
 <script>try{if(localStorage.getItem("stt_theme")==="light")document.documentElement.classList.add("light")}catch(e){}
 try{if(localStorage.getItem("stt_lang")==="en"){document.documentElement.lang="en";window.__LANG="en"}}catch(e){}</script>

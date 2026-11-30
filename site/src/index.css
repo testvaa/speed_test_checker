@@ -38,18 +38,390 @@
   0%, 70% { opacity: 1; transform: translateX(0) scale(1); }
   100% { opacity: 0; transform: translateX(0.5rem) scale(0.95); }
 }
-.animate-fade-out { animation: fade-out-label 2.8s ease forwards; }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-glow-pulse, .animate-spin-slow, .animate-caret, .animate-fade-out {
+  .animate-glow-pulse, .animate-spin-slow, .animate-caret {
     animation: none;
   }
+  /* подпись активной точки вместо анимации просто видна */
+  .sg-nav-label.is-active { animation: none; }
+  .sg-globe, .sg-nav-label { transition: none; }
 }
 
-html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
 body {
   background: var(--color-base);
   color: var(--color-txt);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+}
+:focus-visible {
+  outline: 2px solid var(--color-ok);
+  outline-offset: 2px;
+}
+
+/* ═══ Раскладка лендинга (ScrollGlobe) ═══════════════════════════════════
+   Ширины, отступы и позиции глобуса заданы переменными и меняются вместе
+   с шириной экрана, поэтому текст, глобус и точки-навигация не наезжают
+   друг на друга:
+   - < 1024px — одна колонка; глобус виден только в герое (над заголовком)
+               и в финале (горизонт снизу);
+   - ≥ 1024px — текст и глобус стоят в разных зонах сцены, справа оставлена
+               полоса под точки-навигацию;
+   - ≥ 1536px — сцена не шире 104rem и центрируется, у точек появляются
+               подписи, рядом с широкими секциями глобус помещается слева. */
+
+:root {
+  --header-h: 3.25rem;                          /* липкая шапка */
+  --gutter: clamp(1.25rem, 4vw, 5rem);          /* минимальные боковые поля */
+  --stage-x: 0rem;                              /* отступ до сцены */
+  --pad-x: max(var(--gutter), var(--stage-x));  /* поле контента: шапка, секции, подвал */
+  --nav-w: 0rem;                                /* полоса под точки-навигацию */
+  --sec-py: clamp(3rem, 8svh, 6rem);            /* вертикальные поля секции */
+  --block-gap: 1.5rem;                          /* расстояние между блоками секции */
+  --gd: 10rem;                                  /* диаметр глобуса */
+}
+
+@media (min-width: 64rem) {
+  :root {
+    --nav-w: 4.5rem;
+    --block-gap: 2rem;
+    /* сцена — вся ширина без полей, но не шире 104rem */
+    --stage: min(100vw - 2 * var(--gutter), 104rem);
+    --stage-x: calc((100vw - var(--stage)) / 2);
+    --usable: calc(var(--stage) - var(--nav-w));
+    --zone: clamp(16rem, calc(0.4 * var(--usable)), 34rem);      /* зона глобуса */
+    --text-w: calc(var(--usable) - var(--zone));                 /* зона текста */
+    --mid-w: min(48rem, calc(var(--stage) - 2 * var(--nav-w)));  /* секция по центру */
+    --wide-w: min(64rem, calc(var(--stage) - 2 * var(--nav-w))); /* широкая секция по центру */
+    --gd: min(calc(var(--zone) - 3rem), 62svh, 30rem);
+  }
+}
+
+@media (min-width: 96rem) {
+  :root { --nav-w: 12rem; }
+}
+
+/* ── секции ──────────────────────────────────────────────────────────── */
+
+.sg-section {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 100vh;
+  min-height: 100svh;
+  padding: var(--sec-py) var(--pad-x);
+  scroll-margin-top: var(--header-h);
+}
+/* первый экран: над текстом оставлено место под глобус (только на узких экранах) */
+.sg-section[data-first] { padding-top: calc(4.5rem + var(--gd)); }
+
+@media (min-width: 64rem) {
+  /* у секций с текстом у края справа остаётся полоса под навигацию */
+  .sg-section:not([data-align="center"]) { padding-inline-end: calc(var(--pad-x) + var(--nav-w)); }
+  .sg-section[data-first] { padding-top: var(--sec-py); }
+}
+
+/* ── колонка контента: блоки разделены одним и тем же отступом ───────── */
+
+.sg-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--block-gap);
+  width: 100%;
+  min-width: 0;
+  max-width: 44rem;
+}
+.sg-content--md { max-width: var(--mid-w, 48rem); }
+.sg-content--lg { max-width: var(--wide-w, 64rem); }
+
+@media (min-width: 64rem) {
+  .sg-content { max-width: var(--text-w); }
+  .sg-content--md { max-width: var(--mid-w); }
+  .sg-content--lg { max-width: var(--wide-w); }
+}
+
+/* ── типографика: кегли плавно растут вместе с экраном ───────────────── */
+
+.sg-title {
+  margin: 0;
+  font-size: clamp(1.75rem, 1.25rem + 1.4vw, 3rem);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.sg-section[data-first] .sg-title { font-size: clamp(2rem, 1.1rem + 2.2vw, 3.75rem); }
+.sg-title-sub {
+  display: block;
+  margin-top: 0.3em;
+  font-size: 0.5em;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--color-dim);
+}
+
+.sg-desc {
+  max-width: 66ch;
+  font-size: clamp(1rem, 0.9rem + 0.3vw, 1.125rem);
+  font-weight: 300;
+  line-height: 1.65;
+  color: var(--color-dim);
+  text-wrap: pretty;
+}
+.sg-desc p { margin: 0; }
+.sg-content--lg .sg-desc { max-width: 78ch; }
+.sg-section[data-align="center"] .sg-desc { margin-inline: auto; }
+@media (min-width: 64rem) {
+  /* секция, прижатая вправо: абзац ограничен по ширине и должен упираться
+     в ту же правую линию, что заголовок и карточки */
+  .sg-section[data-align="right"] .sg-desc { margin-inline-start: auto; }
+}
+
+.sg-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8125rem;
+  color: var(--color-dimmer);
+}
+.sg-hints li { display: flex; align-items: center; gap: 0.5rem; }
+
+/* ── карточки-фичи ───────────────────────────────────────────────────── */
+
+.sg-features {
+  display: grid;
+  gap: 0.75rem;
+  /* текст внутри карточек всегда слева, даже если заголовок секции прижат вправо */
+  text-align: left;
+}
+.sg-card {
+  transition-property: transform, border-color, box-shadow;
+  transition-duration: 300ms;
+}
+@media (min-width: 40rem) {
+  .sg-features { gap: 1rem; }
+}
+
+/* ── технические детали: пары «ключ — значение» ──────────────────────── */
+
+.details-list { margin: 0; font-size: 0.875rem; }
+.details-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.25rem;
+  padding-block: 0.875rem;
+  border-bottom: 1px solid #1c1c20;
+}
+.details-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.details-row:first-child { padding-top: 0; }
+.details-row dt { color: var(--color-dim); }
+.details-row dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  color: #cfcfd4;
+  overflow-wrap: anywhere;
+}
+@media (min-width: 48rem) {
+  .details-row {
+    grid-template-columns: 12rem minmax(0, 1fr);
+    gap: 0 1rem;
+    padding-block: 0.625rem;
+  }
+  .details-row dt { white-space: nowrap; }
+}
+
+/* ── глобус ────────────────────────────────────────────────────────────
+   От 1024px глобус фиксирован и перелетает между секциями: позиция задана
+   центром (--gx, --gy), размер — долей диаметра (--gs), видимость —
+   прозрачностью (--go). Он стоит только там, где для него оставлена зона;
+   в остальных секциях гаснет там, где появится в следующей, — и не летает
+   через экран.
+   На узких экранах он не летает, а стоит на месте: в герое над заголовком
+   и горизонтом в последней секции (вторая копия, .sg-globe--end) — тогда
+   текст в принципе не может проехать под ним. */
+
+.sg-globe {
+  --gx: calc(100vw - 5.5rem);
+  --gy: calc(var(--header-h) + 5.25rem);
+  --gs: 1;
+  --go: 0;
+  position: fixed;
+  z-index: 10;
+  top: 0;
+  left: 0;
+  width: var(--gd);
+  height: var(--gd);
+  pointer-events: none;
+  transform: translate3d(var(--gx), var(--gy), 0) translate(-50%, -50%) scale(var(--gs));
+  opacity: var(--go);
+  transition: transform 1.2s cubic-bezier(0.23, 1, 0.32, 1), opacity 0.9s ease;
+  will-change: transform;
+}
+.sg-globe--end { display: none; }
+
+@media (max-width: 63.98rem) {
+  .sg-globe {
+    position: absolute;
+    --gx: calc(100vw - 5.5rem);
+    --gy: 5.25rem;
+    --go: 0.95;
+    transition: none;
+  }
+  .sg-globe--end {
+    display: block;
+    top: auto;
+    bottom: 0;
+    z-index: -1;
+    --gx: 50vw;
+    --gy: var(--gd);
+    --gs: 1.1;
+    --go: 0.55;
+  }
+  /* под горизонтом в финале оставляем место, чтобы кнопки на него не заезжали */
+  .sg-section:last-child { padding-bottom: calc(var(--sec-py) + var(--gd) * 0.55); }
+}
+
+@media (min-width: 64rem) {
+  .sg-globe[data-active="hero"] {
+    --gx: calc(var(--pad-x) + var(--text-w) + var(--zone) / 2);
+    --gy: 50svh;
+    --gs: 1;
+    --go: 0.95;
+  }
+  /* на 1024–1535px глобус за широкими секциями гаснет; гаснет там, где
+     появится в следующей секции */
+  .sg-globe[data-active="dashboard"] {
+    --gx: calc(var(--pad-x) + var(--zone) / 2);
+    --gy: 50svh;
+    --gs: 1;
+  }
+  .sg-globe[data-active="pains"] {
+    --gx: calc(var(--pad-x) + var(--zone) / 2);
+    --gy: 50svh;
+    --gs: 1;
+    --go: 0.95;
+  }
+  .sg-globe[data-active="solution"] {
+    --gx: calc(var(--pad-x) + var(--text-w) + var(--zone) / 2);
+    --gy: 50svh;
+    --gs: 0.9;
+    --go: 0.9;
+  }
+  /* «Шаги», «Детали» — контент во всю ширину, рядом места нет: глобус гаснет
+     там, где появится в финале, и поднимается «горизонтом» из-за нижнего края */
+  .sg-globe[data-active="start"],
+  .sg-globe[data-active="details"] {
+    --gx: 50vw;
+    --gy: calc(100svh + 0.1 * var(--gd));
+    --gs: 0.9;
+  }
+  .sg-globe[data-active="download"] {
+    --gx: 50vw;
+    --gy: calc(100svh + 0.1 * var(--gd));
+    --gs: 0.9;
+    --go: 0.55;
+  }
+}
+
+@media (min-width: 96rem) {
+  /* сцена достаточно широкая: рядом с секциями по центру есть свободная зона.
+     «Статистика» и «Шаги» — глобус слева от колонки; «Детали» прижаты влево —
+     глобус справа, перед полосой навигации */
+  .sg-globe[data-active="dashboard"] {
+    --gx: calc((100vw - var(--wide-w)) / 4);
+    --gy: 50svh;
+    --gs: 0.48;
+    --go: 0.9;
+  }
+  .sg-globe[data-active="start"] {
+    --gx: calc((var(--pad-x) + (100vw - var(--mid-w)) / 2) / 2);
+    --gy: 50svh;
+    --gs: 0.6;
+    --go: 0.85;
+  }
+  .sg-globe[data-active="details"] {
+    --gx: calc((var(--pad-x) + var(--wide-w) + 100vw - var(--nav-w)) / 2);
+    --gy: 50svh;
+    --gs: 0.52;
+    --go: 0.9;
+  }
+}
+
+@media (min-width: 120rem) {
+  .sg-globe[data-active="dashboard"] { --gs: 0.8; }
+  .sg-globe[data-active="start"] { --gs: 0.8; }
+  .sg-globe[data-active="details"] { --gs: 0.9; }
+}
+
+/* сам глобус: внутренние размеры в em, 1em = 1% диаметра (в исходнике 250px) */
+@keyframes earthRotate {
+  0% { background-position: 0 0; }
+  100% { background-position: 160em 0; }
+}
+@keyframes twinkle {
+  0%, 100% { opacity: 0.1; }
+  50% { opacity: 1; }
+}
+.globe {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  font-size: calc(var(--gd) * 0.01);
+}
+.globe-star {
+  position: absolute;
+  width: 1.6em;
+  height: 1.6em;
+  border-radius: 9999px;
+  background: #fff;
+  animation: twinkle var(--twinkle-dur, 3s) var(--twinkle-delay, 0s) infinite;
+}
+.globe-disc {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 9999px;
+  background-size: cover;
+  background-position: left;
+  animation: earthRotate 30s linear infinite;
+  box-shadow:
+    0 0 8em rgba(255, 255, 255, 0.2),
+    -2em 0 3.2em #c3f4ff inset,
+    6em 0.8em 10em #000 inset,
+    -9.6em -0.8em 13.6em #c3f4ff99 inset,
+    100em 0 17.6em #00000066 inset,
+    60em 0 15.2em #000000aa inset;
+}
+@media (prefers-reduced-motion: reduce) {
+  .globe-star, .globe-disc { animation: none; }
+}
+
+/* ── точки-навигации: только когда справа есть свободная полоса ──────── */
+
+.sg-nav { display: none; }
+.sg-nav-label {
+  opacity: 0;
+  pointer-events: none;
+  white-space: nowrap;
+  transition: opacity 0.3s ease;
+}
+.sg-nav-item:hover .sg-nav-label,
+.sg-nav-item:focus-within .sg-nav-label { opacity: 1; }
+
+@media (min-width: 64rem) {
+  .sg-nav { display: block; }
+}
+@media (min-width: 96rem) {
+  /* широкая полоса: подпись активной секции появляется и сама */
+  .sg-nav-label.is-active { animation: fade-out-label 2.8s ease forwards; }
 }

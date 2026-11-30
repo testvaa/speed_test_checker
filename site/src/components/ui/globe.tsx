@@ -11,41 +11,30 @@ const stars = [
   { x: 214, y: 262, dur: 3.6, delay: 0.5 },
   { x: 8, y: 258, dur: 2.6, delay: 1.4 },
 ];
+// в em: 1em = 1% диаметра, т.е. 2.5px этой сетки (см. .globe в index.css)
+const PX_PER_EM = 2.5;
 
 /** Вращающийся глобус (порт ruixen.ui/globe): полоса текстуры Земли едет под
     круглой маской, объём — внутренними тенями, вокруг мерцают «звёзды».
-    Текстура лежит локально (site/src/assets/earth.jpg), без внешних CDN. */
+    Текстура лежит локально (site/src/assets/earth.jpg), без внешних CDN.
+    Диаметр задаёт контейнер (--gd в index.css), всё внутри масштабируется
+    вместе с ним, поэтому глобус одинаков на любом экране. */
 export function Globe() {
   return (
-    <div className="flex h-screen items-center justify-center">
-      <style>{`
-        @keyframes earthRotate { 0% { background-position: 0 0; } 100% { background-position: 400px 0; } }
-        @keyframes twinkle { 0%, 100% { opacity: 0.1; } 50% { opacity: 1; } }
-      `}</style>
-      <div className="relative h-[250px] w-[250px]">
-        {stars.map((s, i) => (
-          <span
-            key={i}
-            aria-hidden
-            className="absolute h-1 w-1 rounded-full bg-white motion-reduce:animate-none"
-            style={{
-              left: s.x + "px",
-              top: s.y + "px",
-              animation: `twinkle ${s.dur}s ${s.delay}s infinite`,
-            }}
-          />
-        ))}
-        <div
-          className="absolute inset-0 overflow-hidden rounded-full motion-reduce:animate-none
-            shadow-[0_0_20px_rgba(255,255,255,0.2),-5px_0_8px_#c3f4ff_inset,15px_2px_25px_#000_inset,-24px_-2px_34px_#c3f4ff99_inset,250px_0_44px_#00000066_inset,150px_0_38px_#000000aa_inset]"
+    <div className="globe" aria-hidden>
+      {stars.map((s, i) => (
+        <span
+          key={i}
+          className="globe-star"
           style={{
-            backgroundImage: `url(${earthUrl})`,
-            backgroundSize: "cover",
-            backgroundPosition: "left",
-            animation: "earthRotate 30s linear infinite",
-          }}
+            left: s.x / PX_PER_EM + "em",
+            top: s.y / PX_PER_EM + "em",
+            "--twinkle-dur": s.dur + "s",
+            "--twinkle-delay": s.delay + "s",
+          } as React.CSSProperties}
         />
-      </div>
+      ))}
+      <div className="globe-disc" style={{ backgroundImage: `url(${earthUrl})` }} />
     </div>
   );
 }

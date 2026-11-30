@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
   "inline-flex items-center justify-center gap-2 rounded-[10px] border text-sm font-medium " +
-    "px-5 py-[11px] no-underline cursor-pointer transition-colors duration-150 " +
+    "px-5 py-[11px] no-underline cursor-pointer [touch-action:manipulation] transition-colors duration-150 " +
     "active:translate-y-px disabled:opacity-45 disabled:pointer-events-none",
   {
     variants: {
