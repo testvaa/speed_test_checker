@@ -72,6 +72,7 @@ type TrayUI struct {
 	mUpdCheck *systray.MenuItem
 	mUpdAuto  *systray.MenuItem
 	mUpdApply *systray.MenuItem
+	mAutoStart *systray.MenuItem // «запускать при старте Windows» (только Windows)
 	last      *Result
 
 	// реестр заголовков для смены языка без пересборки меню
@@ -107,6 +108,7 @@ type TrayUI struct {
 	onLang        func(lang string)
 	onCheckUpd    func()
 	onAutoUpd     func(bool)
+	onAutoStart   func(bool)
 	onApplyUpd    func()
 }
 
@@ -163,7 +165,7 @@ func newTrayUI(cfg *Config, cfgPath string,
 	onRunNow func(), onInterval func(int),
 	onDownloadMB func(int), onUploadMB func(int), onLimits func(bad, good float64),
 	onNotifyMode func(string), onLang func(string),
-	onCheckUpd func(), onAutoUpd func(bool), onApplyUpd func(),
+	onCheckUpd func(), onAutoUpd func(bool), onAutoStart func(bool), onApplyUpd func(),
 ) *TrayUI {
 	return &TrayUI{
 		cfg:          cfg,
@@ -177,6 +179,7 @@ func newTrayUI(cfg *Config, cfgPath string,
 		onLang:       onLang,
 		onCheckUpd:   onCheckUpd,
 		onAutoUpd:    onAutoUpd,
+		onAutoStart:  onAutoStart,
 		onApplyUpd:   onApplyUpd,
 	}
 }
@@ -439,6 +442,19 @@ func (u *TrayUI) buildSettings() {
 		}
 	}()
 
+	// Автозапуск при старте Windows: только на Windows (пункт в HKCU Run).
+	if runtime.GOOS == "windows" {
+		u.mAutoStart = setRoot.AddSubMenuItemCheckbox(T("tray_autostart"), "", u.cfg.AutoStartEnabled())
+		u.reg(u.mAutoStart, func() string { return T("tray_autostart") }, nil)
+		go func() {
+			for range u.mAutoStart.ClickedCh {
+				if u.onAutoStart != nil {
+					u.onAutoStart(!u.cfg.AutoStartEnabled())
+				}
+			}
+		}()
+	}
+
 	u.mUpdApply = setRoot.AddSubMenuItem(T("tray_upd_install"), "")
 	u.reg(u.mUpdApply, func() string { return T("tray_upd_install") }, nil)
 	u.mUpdApply.Hide()
@@ -472,6 +488,19 @@ func (u *TrayUI) autoUpdateChanged(on bool) {
 		u.mUpdAuto.Check()
 	} else {
 		u.mUpdAuto.Uncheck()
+	}
+}
+
+// autostartChanged перекладывает галочку автозапуска (после удачного или
+// неудавшегося переключения — пункт меню должен отражать реальное состояние).
+func (u *TrayUI) autostartChanged(on bool) {
+	if u.mAutoStart == nil {
+		return
+	}
+	if on {
+		u.mAutoStart.Check()
+	} else {
+		u.mAutoStart.Uncheck()
 	}
 }
 

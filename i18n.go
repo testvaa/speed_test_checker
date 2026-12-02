@@ -391,6 +391,7 @@ var i18nTable = map[string][2]string{
 	"tray_version":     {"Версия: %s", "Version: %s"},
 	"tray_upd_check":   {"Проверить обновления", "Check for updates"},
 	"tray_upd_auto":    {"Автообновление", "Auto-update"},
+	"tray_autostart":   {"Запускать при старте Windows", "Start with Windows"},
 	"tray_upd_install": {"Обновить и перезапустить", "Update and restart"},
 }
 

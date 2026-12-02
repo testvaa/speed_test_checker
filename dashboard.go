@@ -85,6 +85,9 @@ type Dashboard struct {
 	netDiag *NetDiag // анализатор сети (/api/netdiag)
 	wifi    *WifiScan // сканер Wi-Fi-каналов (/api/wifi)
 
+	autoStartGet    func() bool  // текущее состояние автозапуска (для /api/state)
+	onToggleAutostart func(bool) // переключить автозапуск (реестр + config)
+
 	archMu sync.Mutex
 	archSt archStatus // экспорт/импорт архива (одна операция за раз)
 
@@ -194,6 +197,7 @@ func (d *Dashboard) Start() {
 		mux.HandleFunc("/api/update/toggle", d.serveUpdateToggle)
 		mux.HandleFunc("/api/update/install", d.serveUpdateInstall)
 		mux.HandleFunc("/api/update/cancel", d.serveUpdateCancel)
+		mux.HandleFunc("/api/autostart", d.serveAutostart)
 		// DNS-rebinding: слушаем только 127.0.0.1, но сторонний сайт может
 		// резолвить свой домен на 127.0.0.1 и слать запросы из браузера —
 		// принимаем только ожидаемый Host
@@ -343,11 +347,13 @@ type dashState struct {
 	RatePause   bool         `json:"ratePause"`           // пауза автопроверок после 429
 	NextCheck   string       `json:"nextCheck,omitempty"` // RFC3339 следующей автопроверки
 	Lang        string       `json:"lang"`
-	Watch       []WatchJob   `json:"watch,omitempty"`
-	Agent       *agentStatus `json:"agent,omitempty"`
-	Update      *updateState `json:"update,omitempty"`
-	NetDiag     string       `json:"netdiag,omitempty"` // состояние анализатора сети
-}
+		Watch       []WatchJob   `json:"watch,omitempty"`
+		Agent       *agentStatus `json:"agent,omitempty"`
+		Update      *updateState `json:"update,omitempty"`
+		NetDiag     string       `json:"netdiag,omitempty"` // состояние анализатора сети
+		Autostart   bool         `json:"autostart"`         // автозапуск при старте Windows
+		AutostartOK bool         `json:"autostartOk"`       // платформа поддерживает автозапуск
+	}
 
 func (d *Dashboard) serveState(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
@@ -387,6 +393,10 @@ func (d *Dashboard) serveState(w http.ResponseWriter, r *http.Request) {
 	}
 	if d.netDiag != nil {
 		st.NetDiag = d.netDiag.StateWord()
+	}
+	if d.autoStartGet != nil {
+		st.Autostart = d.autoStartGet()
+		st.AutostartOK = runtime.GOOS == "windows"
 	}
 	d.mu.Unlock()
 	if upd != nil {
@@ -584,6 +594,33 @@ func (d *Dashboard) serveUpdateCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fn()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// serveAutostart переключает автозапуск при старте Windows (тумблер на
+// карточке «Обновление приложения»; пункт меню трея ходит через тот же
+// колбэк напрямую).
+func (d *Dashboard) serveAutostart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, T("err_post_only"), http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, T("err_bad_json"), http.StatusBadRequest)
+		return
+	}
+	d.mu.Lock()
+	fn := d.onToggleAutostart
+	d.mu.Unlock()
+	if fn == nil {
+		http.Error(w, T("err_unavailable"), http.StatusServiceUnavailable)
+		return
+	}
+	fn(req.Enabled)
 	w.WriteHeader(http.StatusNoContent)
 }
 

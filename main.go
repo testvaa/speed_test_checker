@@ -68,6 +68,7 @@ func main() {
 		watch:    NewWatchMon(watchPath(cfgPath)),
 		dash:     NewDashboard(cfg, historyPath(cfgPath)),
 	}
+	reconcileAutostart(cfg) // реестр Run приводим к config.json (путь к exe мог смениться)
 	a.agent = NewAgent(cfg, cfgPath)
 	a.agent.SetProviders(a.dash.HistoryCopy, a.netMon.TrafficCopy)
 	a.agent.SetWatchProvider(a.watch.List)
@@ -142,6 +143,8 @@ func main() {
 	a.dash.onLang = a.setLang
 	a.dash.onCheckUpdates = a.checkUpdates
 	a.dash.onToggleAuto = a.setAutoUpdate
+	a.dash.onToggleAutostart = a.setAutostart
+	a.dash.autoStartGet = a.cfg.AutoStartEnabled
 	a.dash.onInstallUpdate = a.applyUpdate
 	a.dash.onCancelUpdate = a.cancelUpdate
 	a.dash.Start()
@@ -172,7 +175,7 @@ func runNetMonTest(cfgPath string) {
 func (a *app) onReady() {
 	a.ui = newTrayUI(a.cfg, a.cfgPath, a.runNow, a.setInterval,
 		a.setDownloadMB, a.setUploadMB, a.setLimits, a.setNotifyMode, a.setLang,
-		a.checkUpdates, a.setAutoUpdate, a.applyUpdate)
+		a.checkUpdates, a.setAutoUpdate, a.setAutostart, a.applyUpdate)
 	a.ui.dashURL = a.dash.URL()
 	a.ui.build()
 	a.ui.updateChanged(a.upd.Snapshot()) // состояние «Обновить и перезапустить»
@@ -392,6 +395,36 @@ func (a *app) setAutoUpdate(on bool) {
 	a.upd.SetAuto(on)
 	if a.ui != nil {
 		a.ui.autoUpdateChanged(on)
+	}
+}
+
+// reconcileAutostart приводит пункт автозапуска в реестре к config.json:
+// включён — убедиться, что запись есть (путь к exe мог смениться после
+// переезда папки), выключен — убедиться, что записи нет. Ошибки молча
+// игнорируются: реестр поправится при следующем переключении галочки.
+func reconcileAutostart(cfg *Config) {
+	_ = autostartSet(cfg.AutoStartEnabled())
+}
+
+// setAutostart переключает автозапуск при старте Windows (трей и дашборд).
+func (a *app) setAutostart(on bool) {
+	if on == a.cfg.AutoStartEnabled() {
+		if a.ui != nil {
+			a.ui.autostartChanged(on) // галочку всё равно выставим
+		}
+		return
+	}
+	if err := autostartSet(on); err != nil {
+		// не вышло — возвращаем галочку в прежнее состояние
+		if a.ui != nil {
+			a.ui.autostartChanged(!on)
+		}
+		return
+	}
+	a.cfg.SetAutoStart(on)
+	a.saveCfg()
+	if a.ui != nil {
+		a.ui.autostartChanged(on)
 	}
 }
 

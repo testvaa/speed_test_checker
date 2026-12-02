@@ -22,6 +22,7 @@ type Config struct {
 	NetRateMs     int     `json:"net_rate_ms"`    // частота опроса сети/обновления живого графика, мс
 	Lang          string  `json:"lang"`           // язык интерфейса: ru / en (нет поля — по языку ОС)
 	AutoUpdate    *bool   `json:"auto_update,omitempty"` // автообновление: nil = включено (выключается явно)
+	AutoStart     *bool   `json:"autostart,omitempty"`   // автозапуск при старте Windows: nil = выключено (включается явно)
 
 	// ИИ-агент: локальный llama-server + модель (запускается по кнопке на дашборде).
 	AgentLlamaServer string `json:"agent_llama_server"` // путь до llama-server.exe (относительно exe или абсолютный)
@@ -153,6 +154,17 @@ func (c *Config) AutoUpdateEnabled() bool {
 // SetAutoUpdate записывает явное значение переключателя.
 func (c *Config) SetAutoUpdate(on bool) {
 	c.AutoUpdate = &on
+}
+
+// AutoStartEnabled — включён ли автозапуск при старте Windows:
+// поле отсутствует (nil) или false — выключено, true — явным включением.
+func (c *Config) AutoStartEnabled() bool {
+	return c.AutoStart != nil && *c.AutoStart
+}
+
+// SetAutoStart записывает явное значение переключателя автозапуска.
+func (c *Config) SetAutoStart(on bool) {
+	c.AutoStart = &on
 }
 
 func clampInt(v, lo, hi int) int {
