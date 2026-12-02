@@ -71,6 +71,23 @@ func main() {
 		f.Close()
 		fmt.Println("written", path)
 	}
+	// Иконки уведомлений 256×256: плоский круг с белым символом. Тост
+	// показывает их с hint-crop="circle" — чётко на любом DPI.
+	for name, col := range map[string]color.RGBA{
+		"ok": ok.fill, "warn": warn.fill, "bad": bad.fill,
+	} {
+		img := drawNotifyIcon(col, name)
+		path := filepath.Join(out, "notify_"+name+".png")
+		f, err := os.Create(path)
+		if err != nil {
+			fatal(err)
+		}
+		if err := png.Encode(f, img); err != nil {
+			fatal(err)
+		}
+		f.Close()
+		fmt.Println("written", path)
+	}
 }
 
 func fatal(err error) {
@@ -116,6 +133,54 @@ func distToSegment(px, py, ax, ay, bx, by float64) float64 {
 		t = clamp(((px-ax)*vx+(py-ay)*vy)/l2, 0, 1)
 	}
 	return math.Hypot(px-(ax+t*vx), py-(ay+t*vy))
+}
+
+// drawNotifyIcon — иконка уведомления 256×256: плоский круг на всю площадь
+// с белым символом (галочка / восклицательный знак / крест). Мягкие края —
+// через попиксельное покрытие; круглую форму дополнительно даёт
+// hint-crop="circle" в тосте.
+func drawNotifyIcon(fill color.RGBA, kind string) *image.RGBA {
+	const s = 256
+	img := image.NewRGBA(image.Rect(0, 0, s, s))
+	c := float64(s) / 2
+	type seg struct{ ax, ay, bx, by float64 }
+	var segs []seg
+	type dot struct{ x, y, r float64 }
+	var dots []dot
+	const w = 26 // толщина штриха
+	switch kind {
+	case "ok":
+		segs = []seg{{76, 138, 112, 172}, {112, 172, 184, 96}}
+	case "warn":
+		segs = []seg{{128, 68, 128, 140}}
+		dots = []dot{{128, 182, 15}}
+	case "bad":
+		segs = []seg{{88, 88, 168, 168}, {168, 88, 88, 168}}
+	}
+	for y := 0; y < s; y++ {
+		for x := 0; x < s; x++ {
+			px, py := float64(x)+0.5, float64(y)+0.5
+			disc := clamp(c+0.5-math.Hypot(px-c, py-c), 0, 1)
+			if disc == 0 {
+				continue
+			}
+			gl := 0.0
+			for _, sg := range segs {
+				gl = math.Max(gl, clamp(w/2+0.5-distToSegment(px, py, sg.ax, sg.ay, sg.bx, sg.by), 0, 1))
+			}
+			for _, d := range dots {
+				gl = math.Max(gl, clamp(d.r+0.5-math.Hypot(px-d.x, py-d.y), 0, 1))
+			}
+			rr := float64(fill.R)*(1-gl) + 255*gl
+			gg := float64(fill.G)*(1-gl) + 255*gl
+			bb := float64(fill.B)*(1-gl) + 255*gl
+			img.SetRGBA(x, y, color.RGBA{
+				R: uint8(math.Round(rr)), G: uint8(math.Round(gg)),
+				B: uint8(math.Round(bb)), A: uint8(math.Round(disc * 255)),
+			})
+		}
+	}
+	return img
 }
 
 func clamp(v, lo, hi float64) float64 {

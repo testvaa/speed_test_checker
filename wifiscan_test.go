@@ -1,0 +1,345 @@
+package main
+
+import "testing"
+
+// ── разбор «netsh wlan show networks mode=bssid» ────────────────────
+
+const wsNetsEn = `Interface name : Wi-Fi
+There are 6 networks currently visible.
+
+SSID 1 : HomeNet
+    Network type            : Infrastructure
+    Authentication          : WPA2-Personal
+    Encryption              : CCMP
+    BSSID 1 : A0:AB:1B:60:34:D6
+         Signal             : 80%
+         Radio type         : 802.11n
+         Channel            : 6
+    BSSID 2 : A0:AB:1B:60:34:D8
+         Signal             : 76%
+         Radio type         : 802.11ac
+         Channel            : 40
+
+SSID 2 : Neighbor_5G
+    Network type            : Infrastructure
+    Authentication          : WPA3
+    BSSID 1 : 3C:37:12:AA:BB:CC
+         Signal             : 40%
+         Radio type         : 802.11ax
+         Channel            : 52
+
+SSID 3 :
+    Network type            : Infrastructure
+    BSSID 1 : AA:BB:CC:DD:EE:01
+         Signal             : 30%
+         Channel            : 1
+`
+
+const wsNetsRu = `Имя интерфейса: Wi-Fi
+Сейчас видимых сетей: 2
+
+SSID 1 : МояСеть
+    Тип сети: Инфраструктура
+    Проверка подлинности: WPA2-Personal
+    Шифрование: CCMP
+    BSSID 1: C8:3A:35:11:22:33
+         Тип радиосигнала: 802.11n
+         Тип точки доступа: Точка доступа
+         Сигнал: 66%
+         Канал: 11
+
+SSID 2 :
+    Тип сети: Инфраструктура
+    BSSID 1: AA:BB:CC:DD:EE:01
+         Сигнал: 30%
+         Канал: 1
+`
+
+func TestParseWifiNetworksEn(t *testing.T) {
+	nets := parseWifiNetworks(wsNetsEn)
+	if len(nets) != 4 {
+		t.Fatalf("parseWifiNetworks(en) = %d сетей, хочу 4", len(nets))
+	}
+	// у HomeNet две точки на разных полосах
+	if nets[0].SSID != "HomeNet" || nets[0].Channel != 6 || nets[0].Band != "2.4" ||
+		nets[0].SignalPct != 80 || nets[0].BSSID != "a0:ab:1b:60:34:d6" {
+		t.Errorf("nets[0] = %+v, хочу HomeNet ch6 2.4 80%%", nets[0])
+	}
+	if nets[1].SSID != "HomeNet" || nets[1].Channel != 40 || nets[1].Band != "5" {
+		t.Errorf("nets[1] = %+v, хочу HomeNet ch40 5", nets[1])
+	}
+	if nets[2].SSID != "Neighbor_5G" || nets[2].Channel != 52 || nets[2].Band != "5" {
+		t.Errorf("nets[2] = %+v, хочу Neighbor_5G ch52 5", nets[2])
+	}
+	// скрытая сеть: пустой SSID, но канал учитывается
+	if nets[3].SSID != "" || nets[3].Channel != 1 || nets[3].Band != "2.4" {
+		t.Errorf("nets[3] = %+v, хочу скрытую ch1 2.4", nets[3])
+	}
+}
+
+func TestParseWifiNetworksRu(t *testing.T) {
+	nets := parseWifiNetworks(wsNetsRu)
+	if len(nets) != 2 {
+		t.Fatalf("parseWifiNetworks(ru) = %d сетей, хочу 2", len(nets))
+	}
+	if nets[0].SSID != "МояСеть" || nets[0].Channel != 11 || nets[0].SignalPct != 66 ||
+		nets[0].Band != "2.4" {
+		t.Errorf("nets[0] = %+v, хочу МояСеть ch11 66%% 2.4", nets[0])
+	}
+	if nets[1].SSID != "" || nets[1].Channel != 1 {
+		t.Errorf("nets[1] = %+v, хочу скрытую ch1", nets[1])
+	}
+}
+
+func TestParseWifiNetworksJunk(t *testing.T) {
+	// BSSID-строка без MAC и мусор не должны рождать сети
+	out := "SSID 1 : X\nBSSID 1 : not-a-mac\nSignal : 50%\nChannel : 6\n\n" +
+		"BSSID 1 : zz\nChannel : 9\nSignal : 10%\n"
+	if nets := parseWifiNetworks(out); len(nets) != 0 {
+		t.Errorf("parseWifiNetworks(мусор) = %d сетей, хочу 0", len(nets))
+	}
+	if nets := parseWifiNetworks(""); len(nets) != 0 {
+		t.Errorf("parseWifiNetworks(пусто) = %d сетей, хочу 0", len(nets))
+	}
+}
+
+// ── разбор «netsh wlan show interfaces» ─────────────────────────────
+
+const wsIfaceEn = `Name                   : Wi-Fi
+Description            : Intel(R) Wi-Fi 6 AX201 160MHz
+GUID                   : xxx
+Physical Address       : aa:bb:cc:dd:ee:ff
+State                  : connected
+SSID                   : HomeNet
+BSSID                  : a0:ab:1b:60:34:d6
+Radio type             : 802.11ax
+Channel                : 44
+Signal                 : 86%
+`
+
+const wsIfaceRu = `Имя                   : Wi-Fi
+Описание              : MediaTek Wi-Fi 6 MT7921
+Состояние             : подключен
+SSID                  : МояСеть
+Тип радиосигнала      : 802.11ax
+Канал                 : 100
+Сигнал                : 42%
+`
+
+func TestParseWifiIface(t *testing.T) {
+	cur, ok := parseWifiIface(wsIfaceEn)
+	if !ok || cur.SSID != "HomeNet" || cur.Channel != 44 ||
+		cur.Band != "5" || cur.SignalPct != 86 {
+		t.Errorf("parseWifiIface(en) = (%+v, %v), хочу HomeNet ch44 5 86%%", cur, ok)
+	}
+	cur, ok = parseWifiIface(wsIfaceRu)
+	if !ok || cur.SSID != "МояСеть" || cur.Channel != 100 ||
+		cur.Band != "5" || cur.SignalPct != 42 {
+		t.Errorf("parseWifiIface(ru) = (%+v, %v), хочу МояСеть ch100 5 42%%", cur, ok)
+	}
+	if _, ok = parseWifiIface("Name : Wi-Fi\nState : disconnected\n"); ok {
+		t.Errorf("parseWifiIface(отключен) = ok, хочу false")
+	}
+	if _, ok = parseWifiIface(""); ok {
+		t.Errorf("parseWifiIface(пусто) = ok, хочу false")
+	}
+}
+
+// ── полосы, веса, нагрузка ──────────────────────────────────────────
+
+func TestClassifyBand(t *testing.T) {
+	cases := []struct {
+		ch   int
+		band string
+	}{{1, "2.4"}, {6, "2.4"}, {13, "2.4"}, {14, "2.4"},
+		{0, ""}, {15, ""}, {31, ""},
+		{32, "5"}, {36, "5"}, {64, "5"}, {100, "5"}, {144, "5"}, {165, "5"}, {177, "5"},
+		{178, "6"}, {233, "6"}, {300, ""}}
+	for _, c := range cases {
+		if got := classifyBand(c.ch); got != c.band {
+			t.Errorf("classifyBand(%d) = %q, хочу %q", c.ch, got, c.band)
+		}
+	}
+}
+
+func TestWsLoadAt(t *testing.T) {
+	nets := []wifiBss{
+		{SSID: "a", Channel: 6, SignalPct: 90, Band: "2.4"},
+		{SSID: "b", Channel: 4, SignalPct: 80, Band: "2.4"},
+		{SSID: "c", Channel: 36, SignalPct: 90, Band: "5"},
+	}
+	// ch6: своя сеть (1×0.85) + сосед через 2 канала (0.45×0.716)
+	load, co := wsLoadAt("2.4", 6, nets)
+	want := wsOverlapW24(0)*wsSigW(90) + wsOverlapW24(2)*wsSigW(80)
+	if load-want > 1e-9 || load-want < -1e-9 || co != 1 {
+		t.Errorf("wsLoadAt(2.4,6) = (%.3f, %d), хочу (%.3f, 1)", load, co, want)
+	}
+	// ch6 и ch11 — соседи через 5 каналов на 2.4: не мешают
+	load, co = wsLoadAt("2.4", 11, nets)
+	if load != 0 || co != 0 {
+		t.Errorf("wsLoadAt(2.4,11) = (%.3f, %d), хочу (0, 0)", load, co)
+	}
+	// на 5 ГГц сосед через 4 канала даёт 0.1
+	load, _ = wsLoadAt("5", 40, nets)
+	if want := wsOverlapW5(4) * wsSigW(90); load-want > 1e-9 {
+		t.Errorf("wsLoadAt(5,40) = %.3f, хочу %.3f", load, want)
+	}
+	// чужая полоса не учитывается
+	if l, _ := wsLoadAt("5", 6, nets); l != 0 {
+		t.Errorf("wsLoadAt(5,6) = %.3f, хочу 0 (2.4-сеть в полосе 5)", l)
+	}
+	if wsLoadPct(wsLoadRef) != 100 || wsLoadPct(0) != 0 {
+		t.Errorf("wsLoadPct: %d/%d, хочу 100/0", wsLoadPct(wsLoadRef), wsLoadPct(0))
+	}
+}
+
+func TestWsBestOf(t *testing.T) {
+	// все кандидаты свободны → детерминированно меньший номер
+	ch, load, _ := wsBestOf("2.4", wsCandidates24, nil)
+	if ch != 1 || load != 0 {
+		t.Errorf("wsBestOf(пусто) = (%d, %.3f), хочу (1, 0)", ch, load)
+	}
+	// 6 занят, 1/11 свободны → 1 (меньший номер при равенстве)
+	nets := []wifiBss{{SSID: "x", Channel: 6, SignalPct: 90, Band: "2.4"}}
+	if ch, _, _ = wsBestOf("2.4", wsCandidates24, nets); ch != 1 {
+		t.Errorf("wsBestOf(занят 6) = %d, хочу 1", ch)
+	}
+	// 11 чуть свободнее 1 → 11
+	nets = append(nets, wifiBss{SSID: "y", Channel: 2, SignalPct: 70, Band: "2.4"})
+	if ch, _, _ = wsBestOf("2.4", wsCandidates24, nets); ch != 11 {
+		t.Errorf("wsBestOf(2 у ch1) = %d, хочу 11", ch)
+	}
+}
+
+// ── рекомендации ────────────────────────────────────────────────────
+
+func recCodes(recs []ndRec) []string {
+	out := make([]string, len(recs))
+	for i, r := range recs {
+		out[i] = r.Code
+	}
+	return out
+}
+
+func hasRec(recs []ndRec, code string) (ndRec, bool) {
+	for _, r := range recs {
+		if r.Code == code {
+			return r, true
+		}
+	}
+	return ndRec{}, false
+}
+
+func TestAnalyzeWifiMove(t *testing.T) {
+	// текущий канал 6 забит: 4 сильные сети → переход на 1, серьёзный sev
+	nets := []wifiBss{}
+	for _, mac := range []string{"aa:00", "aa:01", "aa:02", "aa:03"} {
+		nets = append(nets, wifiBss{SSID: mac, Channel: 6, SignalPct: 90, Band: "2.4"})
+	}
+	cur := &wifiCur{Connected: true, SSID: "me", Channel: 6, Band: "2.4", SignalPct: 70}
+	_, recs := analyzeWifi(cur, nets)
+	r, ok := hasRec(recs, "wf_move")
+	if !ok {
+		t.Fatalf("analyzeWifi(занятый канал) recs = %v, хочу wf_move", recCodes(recs))
+	}
+	if r.Sev != 3 || r.argI("ch") != 1 || r.argI("cur") != 6 || r.argI("nets") != 4 {
+		t.Errorf("wf_move = %+v, хочу ch=1 cur=6 nets=4 sev=3", r)
+	}
+	if _, ok := hasRec(recs, "wf_band5"); ok {
+		t.Errorf("band5 подсказка без полосы 5 в эфире? recs = %v", recCodes(recs))
+	}
+}
+
+func TestAnalyzeWifiKeep(t *testing.T) {
+	// вокруг чисто, текущий канал свободен → остаться
+	nets := []wifiBss{{SSID: "a", Channel: 1, SignalPct: 90, Band: "2.4"}}
+	cur := &wifiCur{Connected: true, SSID: "me", Channel: 11, Band: "2.4", SignalPct: 80}
+	_, recs := analyzeWifi(cur, nets)
+	r, ok := hasRec(recs, "wf_keep")
+	if !ok || r.Sev != 1 || r.argI("ch") != 11 {
+		t.Errorf("analyzeWifi(свободный канал) = %v, хочу wf_keep ch=11", recCodes(recs))
+	}
+	if _, ok := hasRec(recs, "wf_move"); ok {
+		t.Errorf("не надо wf_move при чистом эфире: %v", recCodes(recs))
+	}
+}
+
+func TestAnalyzeWifiBand5Hint(t *testing.T) {
+	// 2.4 плотная на 1/6/11, 5 ГГц почти пустая → подсказка про 5 ГГц
+	nets := []wifiBss{
+		{SSID: "a", Channel: 1, SignalPct: 90, Band: "2.4"},
+		{SSID: "b", Channel: 6, SignalPct: 90, Band: "2.4"},
+		{SSID: "c", Channel: 11, SignalPct: 90, Band: "2.4"},
+		{SSID: "d", Channel: 100, SignalPct: 20, Band: "5"},
+	}
+	cur := &wifiCur{Connected: true, SSID: "me", Channel: 6, Band: "2.4", SignalPct: 70}
+	bands, recs := analyzeWifi(cur, nets)
+	if _, ok := hasRec(recs, "wf_band5"); !ok {
+		t.Errorf("хочу подсказку wf_band5, есть %v", recCodes(recs))
+	}
+	if r, _ := hasRec(recs, "wf_band5"); r.argI("ch") != 36 {
+		t.Errorf("wf_band5 ch = %d, хочу 36 (первый не-DFS)", r.argI("ch"))
+	}
+	// полоса 6 не появляется без сетей 6 ГГц
+	if wsBandRow(bands, "6") != nil {
+		t.Errorf("полоса 6 без сетей 6 ГГц не нужна")
+	}
+}
+
+func TestAnalyzeWifiNotConnected(t *testing.T) {
+	// нет подключения — лучшие каналы обеих полос
+	nets := []wifiBss{{SSID: "a", Channel: 6, SignalPct: 90, Band: "2.4"}}
+	_, recs := analyzeWifi(nil, nets)
+	if len(recs) != 2 || recs[0].Code != "wf_best" || recs[1].Code != "wf_best" {
+		t.Fatalf("analyzeWifi(не подключены) = %v, хочу два wf_best", recCodes(recs))
+	}
+	if recs[0].Args["band"] != "2.4" || recs[0].argI("ch") != 1 {
+		t.Errorf("первый wf_best = %+v, хочу band 2.4 ch 1", recs[0])
+	}
+	if recs[1].Args["band"] != "5" || recs[1].argI("ch") != 36 {
+		t.Errorf("второй wf_best = %+v, хочу band 5 ch 36", recs[1])
+	}
+
+	// все кандидаты 2.4 забиты → «везде шумно» для 2.4
+	var busy []wifiBss
+	for i := 0; i < 3; i++ {
+		busy = append(busy, wifiBss{SSID: "x", Channel: 1, SignalPct: 90, Band: "2.4"})
+		busy = append(busy, wifiBss{SSID: "y", Channel: 6, SignalPct: 90, Band: "2.4"})
+		busy = append(busy, wifiBss{SSID: "z", Channel: 11, SignalPct: 90, Band: "2.4"})
+	}
+	_, recs = analyzeWifi(nil, busy)
+	r, ok := hasRec(recs, "wf_allbusy")
+	if !ok || r.Sev != 2 {
+		t.Fatalf("analyzeWifi(всё занято) = %v, хочу wf_allbusy", recCodes(recs))
+	}
+
+	// эфир пуст → «вокруг никого»
+	_, recs = analyzeWifi(nil, nil)
+	if len(recs) != 1 || recs[0].Code != "wf_empty" {
+		t.Errorf("analyzeWifi(пусто) = %v, хочу wf_empty", recCodes(recs))
+	}
+}
+
+func TestAnalyzeWifiBandsShape(t *testing.T) {
+	nets := []wifiBss{
+		{SSID: "a", Channel: 6, SignalPct: 60, Band: "2.4"},
+		{SSID: "b", Channel: 100, SignalPct: 40, Band: "5"},
+	}
+	bands, _ := analyzeWifi(nil, nets)
+	if len(bands) != 2 || bands[0].Band != "2.4" || bands[1].Band != "5" {
+		t.Fatalf("bands = %+v, хочу [2.4 5]", bands)
+	}
+	if len(bands[0].Channels) != 13 || len(bands[1].Channels) != 25 {
+		t.Errorf("каналов: %d/%d, хочу 13/25",
+			len(bands[0].Channels), len(bands[1].Channels))
+	}
+	var ch100 wifiChannel
+	for _, c := range bands[1].Channels {
+		if c.Ch == 100 {
+			ch100 = c
+		}
+	}
+	if !ch100.DFS || ch100.Nets != 1 {
+		t.Errorf("ch100 = %+v, хочу DFS и 1 сеть", ch100)
+	}
+}

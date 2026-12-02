@@ -416,6 +416,33 @@
   .nd-rec.sev1 i{background:var(--ok);box-shadow:0 0 6px var(--ok)}
   .nd-actions{display:flex;gap:8px;margin-top:12px}
 
+  /* ── Wi-Fi: карта каналов ──────────────────────────────────── */
+  .wf-run{margin-top:12px}
+  .wf-run .pbar{height:6px;border-radius:3px;position:relative}
+  .wf-run .pbar i{width:34%;border-radius:3px;
+    background:repeating-linear-gradient(45deg, var(--txt2) 0 8px, transparent 8px 16px);
+    animation:barber .8s linear infinite}
+  .wf-cur{margin-top:12px;border:1px solid var(--border);border-radius:10px;padding:8px 12px;
+    display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0 18px}
+  .wf-band{margin-top:8px;border:1px solid var(--border);border-radius:10px;
+    padding:10px 12px 6px;min-width:0}
+  .wf-band-head{display:flex;align-items:baseline;gap:10px;margin-bottom:6px}
+  .wf-band-title{font:650 12px var(--sans);color:var(--txt2)}
+  .wf-band-meta{font:10.5px var(--mono);color:var(--dimmer)}
+  .wf-bars{display:flex;align-items:flex-end;gap:3px;height:46px}
+  .wf-bar{flex:1;min-width:5px;height:100%;display:flex;flex-direction:column;
+    justify-content:flex-end}
+  .wf-bar i{display:block;border-radius:2px 2px 0 0;min-height:3px;transition:height .45s ease}
+  .wf-bar i.ok{background:var(--ok);opacity:.5}
+  .wf-bar i.warn{background:var(--warn);opacity:.72}
+  .wf-bar i.bad{background:var(--bad);opacity:.9}
+  .wf-bar.me i{opacity:1;box-shadow:0 0 0 1.5px var(--txt2)}
+  .wf-bar u{display:block;text-decoration:none;font:9px var(--mono);color:var(--dimmer);
+    text-align:center;margin-top:4px;white-space:nowrap;overflow:hidden}
+  .wf-bar.me u{color:var(--txt);font-weight:700}
+  .wf-bar.dfs u{opacity:.65;text-decoration:underline dotted}
+  .wf-note{margin-top:8px;font:11px var(--mono);color:var(--dimmer);line-height:1.5}
+
   /* ── ИИ-агент ──────────────────────────────────────────────── */
   .col-agent{grid-area:agent;min-width:0}
   .agent-card{padding:16px}
@@ -619,10 +646,17 @@
     /* ретро-виджет и сетка результатов не шире карточки */
     .nd-retro{width:100%;max-width:250px}
     .nd-grid{min-width:0}
+    /* Wi-Fi: на узких экранах у полосы 5 ГГц номера каналов прячутся
+       (числа в подсказке и рекомендации остаются) */
+    .wf-band.dense .wf-bar u{display:none}
   }
   /* совсем узкие экраны: в списке процессов остаются имя и скорость */
   @media(max-width:420px){
     .pr-conns{display:none}
+  }
+  @media(prefers-reduced-motion:reduce){
+    .wf-run .pbar i{animation:none;width:100%}
+    .wf-bar i{transition:none}
   }
 </style>
 <script>try{if(localStorage.getItem("stt_theme")==="light")document.documentElement.classList.add("light")}catch(e){}
@@ -711,6 +745,36 @@ try{if(localStorage.getItem("stt_lang")==="en"){document.documentElement.lang="e
       <button class="foot-btn" id="ndStopBtn" type="button" style="display:none" data-i18n="na_stop">■ остановить</button>
       <button class="foot-btn" id="procBtn" type="button"
         data-i18n-tip="proc_tip" title="Процессы и их сетевые соединения"><span data-i18n="who_uses">кто потребляет интернет</span></button>
+    </div>
+  </div>
+
+  <!-- Wi-Fi: карта загруженности каналов и рекомендация, куда
+       переставить роутер -->
+  <div class="card" id="wifiCard">
+    <div class="nd-head">
+      <span class="nd-title" data-i18n="wf_title">Wi-Fi: каналы</span>
+      <span class="nd-status" id="wfStatus"></span>
+    </div>
+    <div class="nd-sub" id="wfLast" style="display:none"></div>
+
+    <div class="nd-idle" id="wfIdle">
+      <p data-i18n="wf_intro">Карта загруженности каналов 2.4 и 5 ГГц: видно соседние сети, перегруженные каналы и куда переставить роутер. Скан занимает ~5–8 секунд.</p>
+    </div>
+
+    <div class="wf-run" id="wfRun" style="display:none">
+      <div class="pbar"><i></i></div>
+      <div class="nd-timer" id="wfTimer">0.0 с</div>
+    </div>
+
+    <div class="wf-body" id="wfBody" style="display:none">
+      <div class="wf-cur" id="wfCur"></div>
+      <div class="wf-bands" id="wfBands"></div>
+      <div class="wf-note" id="wfNote"></div>
+      <div class="nd-recs" id="wfRecs"></div>
+    </div>
+
+    <div class="nd-actions">
+      <button class="btn" id="wfScanBtn" data-i18n="wf_scan">▶ Сканировать каналы</button>
     </div>
   </div>
 
@@ -1105,6 +1169,24 @@ ru: {
   rec_dns_slow:a=>"Системный DNS заметно медленнее альтернативы ("+a.sys+" против "+a.alt+" мс): попробуйте 1.1.1.1, 8.8.8.8, 77.88.8.8 (Яндекс) или 223.5.5.5 (AliDNS).",
   rec_wifi_weak:a=>"Сигнал Wi-Fi "+a.pct+"% — слабый (для стабильной связи нужно лучше 50–60%, это примерно −67 dBm у Cisco): подойдите ближе к роутеру или используйте кабель.",
   rec_speed_drop:a=>"Последний замер ↓"+a.cur+" против недавнего максимума ↓"+a.max+" Мбит/с: возможно, канал занят — загляните в «кто потребляет интернет».",
+  wf_title:"Wi-Fi: каналы",
+  wf_intro:"Карта загруженности каналов 2.4 и 5 ГГц: видно соседние сети, перегруженные каналы и куда переставить роутер. Скан занимает ~5–8 секунд.",
+  wf_scan:"▶ Сканировать каналы", wf_again:"↻ Сканировать снова", wf_btn_running:"⏳ Идёт сканирование…",
+  wf_s_idle:"не запускался", wf_s_running:"идёт сканирование…", wf_s_done:"готово", wf_s_nowifi:"Wi-Fi недоступен",
+  wf_last:t=>"последний скан: "+t,
+  wf_channel:"канал",
+  wf_no_wifi:"нет подключения по Wi-Fi", wf_no_wifi_hint:"Wi-Fi-адаптер не найден или выключен — карта каналов недоступна",
+  wf_cable_hint:"видимо, работает кабель — карта видна, но «своего» канала нет",
+  wf_band:b=>b+" ГГц", wf_nets_seen:n=>"сетей видно: "+n,
+  wf_dfs:"радарный (DFS) — роутер покидает его при обнаружении радара",
+  wf_tip:(ch,nets,load)=>"канал "+ch+" · сетей прямо на нём: "+nets+" · загруженность "+load+"%",
+  wf_note:"чем выше полоска — тем шумнее канал; ваш канал выделен рамкой. На 2.4 ГГц мешают и соседние каналы — «чистых» мест всего три: 1, 6 и 11.",
+  rec_wf_empty:"Вокруг не видно чужих Wi-Fi-сетей — эфир чистый, подойдёт любой канал.",
+  rec_wf_keep:a=>"Ваш канал "+a.ch+" ("+a.band+" ГГц) — один из самых свободных: переставлять роутер не нужно.",
+  rec_wf_move:a=>"На вашем канале "+a.cur+" ("+a.band+" ГГц) сетей: "+a.nets+", загруженность "+a.load+"% — поставьте роутер на канал "+a.ch+": он заметно свободнее.",
+  rec_wf_allbusy:a=>"Все каналы сильно загружены; наименее шумный — канал "+a.ch+" ("+a.band+" ГГц).",
+  rec_wf_band5:a=>"Если роутер и устройства поддерживают 5 ГГц — включите её и подключитесь к ней: лучшие каналы 5 ГГц сейчас заметно свободнее, чем на 2.4 (лучший — "+a.ch+").",
+  rec_wf_best:a=>"По Wi-Fi не подключены. Самый свободный канал "+a.band+" ГГц сейчас — "+a.ch+".",
 },
 en: {
   doc_title:"SpeedTestTray · Dashboard", h_title:"Network monitoring", every:"every", min:"min",
@@ -1223,6 +1305,24 @@ en: {
   rec_dns_slow:a=>"The system DNS is noticeably slower than the alternative ("+a.sys+" vs "+a.alt+" ms): try 1.1.1.1, 8.8.8.8, 77.88.8.8 (Yandex) or 223.5.5.5 (AliDNS).",
   rec_wifi_weak:a=>"Wi-Fi signal "+a.pct+"% is weak (stable links want better than 50–60%, roughly −67 dBm per Cisco): move closer to the router or use a cable.",
   rec_speed_drop:a=>"The last check ↓"+a.cur+" vs a recent maximum of ↓"+a.max+" Mbps: the channel may be busy — see “who is using the network”.",
+  wf_title:"Wi-Fi: channels",
+  wf_intro:"A map of 2.4 and 5 GHz channel congestion: see neighboring networks, which channels are crowded and where to move your router. A scan takes ~5–8 seconds.",
+  wf_scan:"▶ Scan channels", wf_again:"↻ Scan again", wf_btn_running:"⏳ Scanning…",
+  wf_s_idle:"not run yet", wf_s_running:"scanning…", wf_s_done:"done", wf_s_nowifi:"Wi-Fi unavailable",
+  wf_last:t=>"last scan: "+t,
+  wf_channel:"channel",
+  wf_no_wifi:"no Wi-Fi connection", wf_no_wifi_hint:"No Wi-Fi adapter found, or Wi-Fi is turned off — the channel map is unavailable",
+  wf_cable_hint:"likely on a cable — the map still works, but there is no “your” channel",
+  wf_band:b=>b+" GHz", wf_nets_seen:n=>"networks seen: "+n,
+  wf_dfs:"radar (DFS) — the router leaves this channel when radar is detected",
+  wf_tip:(ch,nets,load)=>"channel "+ch+" · networks right on it: "+nets+" · congestion "+load+"%",
+  wf_note:"the taller the bar — the noisier the channel; your channel is outlined. On 2.4 GHz even neighboring channels interfere — there are only three “clean” spots: 1, 6 and 11.",
+  rec_wf_empty:"No other Wi-Fi networks around — the air is clean, any channel will do.",
+  rec_wf_keep:a=>"Your channel "+a.ch+" ("+a.band+" GHz) is one of the least congested: no need to move the router.",
+  rec_wf_move:a=>"Your channel "+a.cur+" ("+a.band+" GHz) has "+a.nets+" networks on it, congestion "+a.load+"% — set the router to channel "+a.ch+": it is noticeably freer.",
+  rec_wf_allbusy:a=>"Every channel is heavily loaded; the least noisy one is channel "+a.ch+" ("+a.band+" GHz).",
+  rec_wf_band5:a=>"If the router and your devices support 5 GHz — enable it and connect to it: the best 5 GHz channels are now noticeably freer than 2.4 (best: "+a.ch+").",
+  rec_wf_best:a=>"Not connected over Wi-Fi. The freest "+a.band+" GHz channel right now is "+a.ch+".",
 }};
 // t(key, ...args): строки и функции-шаблоны текущего языка
 const t = (key, ...args) => {
@@ -1295,6 +1395,7 @@ function setLang(lang){
   dotPat = null; // подписи осей перерисуются на новом языке
   if (st){ renderHead(); renderDyn(); drawChart(); renderWatch(st.watch); }
   if (ndSt) renderND();
+  if (wfSt) renderWF();
   if (procOpen){ buildProcSort(); renderProc(); } // опции сортировки — на новом языке
   if ($("hoursCal").classList.contains("open")) buildCal(); else syncHoursUI();
   loadAgent();
@@ -2796,6 +2897,189 @@ $("ndStopBtn").addEventListener("click", async () => {
   loadND();
 });
 
+/* ── Wi-Fi: карта каналов ──────────────────────────────────────────
+   Отдельный опрос /api/wifi (500 мс, только пока идёт скан); тексты
+   рекомендаций — на клиенте, RU/EN переключаются на лету. Во время
+   скана показывается результат предыдущего. */
+let wfSt = null, wfPoll = null;
+
+async function loadWF(){
+  try{
+    const r = await fetch("/api/wifi", {cache:"no-store"});
+    wfSt = await r.json();
+  }catch(e){ return; }
+  try{ renderWF(); }catch(e){ /* разовый сбой рендера не должен глушить опрос */ }
+}
+
+const wfZone = v => v >= 50 ? "bad" : v >= 20 ? "warn" : "ok";
+
+function renderWF(){
+  if (!wfSt) return;
+  const s = wfSt;
+  const running = s.state === "running";
+  const hasData = !!(s.bands && s.bands.length) || !!(s.cur && s.cur.connected);
+
+  setShown($("wfIdle"), !running && !hasData && s.state !== "error");
+  setShown($("wfRun"), running);
+  setShown($("wfBody"), hasData);
+  // без адаптера вступление объясняет причину, а не зовёт сканировать
+  const intro = $("wfIdle").firstElementChild;
+  const introTxt = !s.available && s.state !== "idle" && s.state !== "running"
+    ? t("wf_no_wifi_hint")
+    : t("wf_intro");
+  if (intro.textContent !== introTxt) intro.textContent = introTxt;
+
+  // статусная строка по состоянию; нет адаптера — это отдельный случай
+  let cls = "", txt = "";
+  if (!s.available && s.state !== "running" && s.state !== "idle"){
+    cls = "err"; txt = t("wf_s_nowifi");
+  } else switch (s.state){
+    case "running": cls = "act"; txt = t("wf_s_running"); break;
+    case "done":    cls = "ok";  txt = t("wf_s_done"); break;
+    case "error":   cls = "err"; txt = t("error_prefix") + (s.err || t("conn_error")); break;
+    default:        txt = t("wf_s_idle");
+  }
+  const stat = $("wfStatus");
+  const statCls = "nd-status" + (cls ? " " + cls : "");
+  if (stat.className !== statCls) stat.className = statCls;
+  if (stat.textContent !== txt){ stat.textContent = txt; stat.title = txt; }
+
+  // строка прошлого скана
+  const last = $("wfLast");
+  if (!running && s.lastRun){
+    setShown(last, true);
+    setText(last, t("wf_last", hhmm(new Date(s.lastRun))));
+  } else setShown(last, false);
+
+  if (running){
+    setText($("wfTimer"), fmtElapsed((s.elapsedMs || 0) / 1000));
+  }
+  if (hasData) renderWFBody(s);
+
+  // кнопка: в работе недоступна; после неудачи без Wi-Fi — тоже
+  const b = $("wfScanBtn");
+  const lbl = running ? t("wf_btn_running")
+    : t(s.state === "idle" ? "wf_scan" : "wf_again");
+  if (b.textContent !== lbl) b.textContent = lbl;
+  b.disabled = running || (s.state !== "idle" && !s.available);
+
+  // плотный опрос только пока идёт скан
+  if (running && !wfPoll) wfPoll = setInterval(loadWF, 500);
+  if (!running && wfPoll){ clearInterval(wfPoll); wfPoll = null; }
+}
+
+function renderWFBody(s){
+  // текущее подключение
+  const c = s.cur;
+  const cr = [];
+  if (c && c.connected){
+    cr.push(ndKv(t("na_env_ssid"), c.ssid || t("na_unknown")));
+    cr.push(ndKv(t("wf_channel"),
+      c.ch ? c.ch + " · " + t("wf_band", c.band) : "—"));
+    cr.push(ndKv(t("na_env_sig"), (c.pct || 0) + "%", ndZoneLow(c.pct || 0, 50, 30)));
+  } else {
+    cr.push(ndKv(t("wf_no_wifi"), t("wf_cable_hint"), "warn"));
+  }
+  $("wfCur").innerHTML = cr.join("");
+
+  // карта каналов по полосам
+  $("wfBands").innerHTML = (s.bands || []).map(wfBandHTML).join("");
+  setText($("wfNote"), t("wf_note"));
+
+  // рекомендации: как в анализе сети, с кнопкой «копировать»
+  const recs = s.recs || [];
+  const rc = recs.map(r =>
+    '<div class="nd-rec sev' + r.sev + '"><i></i><div>' +
+    esc(t("rec_" + r.code, r.args || {})) + '</div></div>').join("");
+  $("wfRecs").innerHTML = recs.length
+    ? '<div class="nd-recs-head"><span class="nd-recs-title">' + esc(t("na_recs")) + '</span>' +
+      '<button class="nd-copy" id="wfCopyBtn" type="button" title="' +
+      esc(t("na_copy")) + '" aria-label="' + esc(t("na_copy")) + '">⧉</button></div>' + rc
+    : "";
+  const cb = $("wfCopyBtn");
+  if (cb && !cb.dataset.bound){
+    cb.dataset.bound = "1";
+    cb.addEventListener("click", wfCopy);
+  }
+}
+
+// wfBandHTML — полоса с полосками каналов; свой канал отмечен рамкой
+function wfBandHTML(b){
+  const cur = wfSt && wfSt.cur;
+  const mine = cur && cur.connected && cur.band === b.band ? cur.ch : -1;
+  const nets = (b.channels || []).reduce((a, c) => a + c.nets, 0);
+  const bars = (b.channels || []).map(c =>
+    '<div class="wf-bar' + (c.ch === mine ? " me" : "") + (c.dfs ? " dfs" : "") +
+    '" title="' + esc(t("wf_tip", c.ch, c.nets, c.load) +
+      (c.dfs ? " · " + t("wf_dfs") : "")) + '">' +
+      '<i class="' + wfZone(c.load) + '" style="height:' + Math.max(c.load, 4) + '%"></i>' +
+      '<u>' + c.ch + '</u>' +
+    '</div>').join("");
+  return '<div class="wf-band' + (b.band === "5" ? " dense" : "") + '">' +
+    '<div class="wf-band-head"><span class="wf-band-title">' + esc(t("wf_band", b.band)) +
+    '</span><span class="wf-band-meta">' + esc(t("wf_nets_seen", nets)) + '</span></div>' +
+    '<div class="wf-bars">' + bars + '</div></div>';
+}
+
+// wfCopyText — что попадает в буфер: сеть, топ каналов полос, рекомендации
+function wfCopyText(s){
+  const lines = [];
+  const time = s.lastRun ? hhmm(new Date(s.lastRun)) : "";
+  lines.push(t("wf_title") + (time ? " · " + time : ""));
+  if (s.cur && s.cur.connected){
+    lines.push(t("na_env_ssid") + ": " + (s.cur.ssid || "—") +
+      " · " + t("wf_channel") + ": " + s.cur.ch +
+      " · " + t("wf_band", s.cur.band) +
+      " · " + t("na_env_sig") + ": " + s.cur.pct + "%");
+  }
+  (s.bands || []).forEach(b => {
+    const busy = (b.channels || []).filter(c => c.load > 0)
+      .sort((x, y) => y.load - x.load).slice(0, 5);
+    if (busy.length){
+      lines.push(t("wf_band", b.band) + ": " +
+        busy.map(c => t("wf_tip", c.ch, c.nets, c.load)).join("; "));
+    }
+  });
+  (s.recs || []).forEach((r, i) => lines.push((i+1) + ". " + t("rec_" + r.code, r.args || {})));
+  return lines.join("\n");
+}
+
+async function wfCopy(){
+  if (!wfSt) return;
+  const txt = wfCopyText(wfSt);
+  let ok = true;
+  try{ await navigator.clipboard.writeText(txt); }
+  catch(e){
+    ok = false;
+    const ta = document.createElement("textarea");
+    ta.value = txt; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try{ ok = document.execCommand("copy"); }catch(e2){}
+    ta.remove();
+  }
+  const b = $("wfCopyBtn");
+  if (b && ok){
+    b.textContent = "✓"; b.title = t("na_copied");
+    setTimeout(() => {
+      const x = $("wfCopyBtn");
+      if (x){ x.textContent = "⧉"; x.title = t("na_copy"); }
+    }, 1200);
+  }
+}
+
+$("wfScanBtn").addEventListener("click", async () => {
+  $("wfScanBtn").disabled = true;
+  try{
+    const r = await fetch("/api/wifi/scan", {method:"POST"});
+    if (!r.ok){ // 409: скан уже идёт — покажем почему
+      const el = $("wfStatus");
+      el.className = "nd-status err";
+      el.textContent = (await r.text()) || t("conn_error");
+    }
+  }catch(e){}
+  loadWF();
+});
+
 /* ── тема: тёмная/светлая ──────────────────────────────────────────── */
 $("themeBtn").addEventListener("click", () => {
   const light = document.documentElement.classList.toggle("light");
@@ -3076,6 +3360,7 @@ applyStatic();
 syncHoursUI();
 tick();
 loadND();
+loadWF();
 </script>
 </body>
 </html>

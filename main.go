@@ -30,6 +30,7 @@ type app struct {
 	agent    *Agent
 	upd      *Updater
 	netDiag  *NetDiag
+	wifi     *WifiScan
 }
 
 // version — версия бинарника; релизная сборка прошивает её через
@@ -134,6 +135,8 @@ func main() {
 	a.netDiag.SetOnFinish(a.agent.invalidateDigest) // сводка агента узнает о новой диагностике
 	a.agent.SetNetDiagProvider(a.netDiag.DigestText)
 	a.dash.SetNetDiag(a.netDiag)
+	a.wifi = NewWifiScan()
+	a.dash.SetWifi(a.wifi)
 	a.dash.onRun = a.runNow
 	a.dash.onNetRate = a.setNetRate
 	a.dash.onLang = a.setLang

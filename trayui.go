@@ -832,16 +832,18 @@ func (n *notifier) toastProblems(res *Result, cfg *Config) {
 	n.lowNotified = false
 }
 
-// toastIconPath распаковывает встроенный PNG во временный каталог и возвращает
-// путь для тоста (пустая строка — показать без иконки).
+// toastIconPath распаковывает встроенный PNG 256×256 во временный каталог и
+// возвращает путь для тоста (пустая строка — показать без иконки). Имя файла
+// с префиксом notify-, чтобы после обновления не подхватился старый кеш
+// 32×32 иконок (Stat не перезаписывает существующий файл).
 func toastIconPath(name string) string {
 	dir := filepath.Join(os.TempDir(), "SpeedTestTray")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return ""
 	}
-	p := filepath.Join(dir, name+".png")
+	p := filepath.Join(dir, "notify-"+name+".png")
 	if _, err := os.Stat(p); err != nil {
-		b, err := iconFS.ReadFile("icons/" + name + ".png")
+		b, err := iconFS.ReadFile("icons/notify_" + name + ".png")
 		if err != nil {
 			return ""
 		}

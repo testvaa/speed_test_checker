@@ -147,11 +147,11 @@ var i18nTable = map[string][2]string{
 	"prog_loss":        {"потери %d%%", "loss %d%%"},
 
 	// ── trayui.go: уведомления ───────────────────────────────────────
-	"toast_fail":     {"❌ Проверка не удалась", "❌ Check failed"},
-	"toast_good":     {"✅ Хорошая скорость", "✅ Good speed"},
-	"toast_norm":     {"⚠️ Нормальная скорость", "⚠️ Fair speed"},
-	"toast_bad":      {"🛑 Плохая скорость", "🛑 Poor speed"},
-	"toast_body":     {"↓ %.1f Мбит/с • ↑ %.1f Мбит/с\nпинг %.0f мс • джиттер %.0f мс • потери %.1f%%", "↓ %.1f Mbps • ↑ %.1f Mbps\nping %.0f ms • jitter %.0f ms • loss %.1f%%"},
+	"toast_fail":     {"Проверка не удалась", "Check failed"},
+	"toast_good":     {"Хорошая скорость", "Good speed"},
+	"toast_norm":     {"Нормальная скорость", "Fair speed"},
+	"toast_bad":      {"Плохая скорость", "Poor speed"},
+	"toast_body":     {"↓ %.1f · ↑ %.1f Мбит/с\nпинг %.0f мс · джиттер %.0f · потери %.1f%%", "↓ %.1f · ↑ %.1f Mbps\nping %.0f ms · jitter %.0f · loss %.1f%%"},
 	"toast_bad_body": {"↓ %.1f Мбит/с — плохо, если ниже %.0f", "↓ %.1f Mbps — bad if below %.0f"},
 
 	// ── netmon.go: единицы ───────────────────────────────────────────
@@ -368,6 +368,9 @@ var i18nTable = map[string][2]string{
 	"nd_err_speedtest": {"сначала дождитесь окончания замера скорости", "wait for the speed test to finish first"},
 	"nd_err_conflict":  {"дождитесь окончания диагностики сети", "wait for the network diagnosis to finish"},
 	"nd_bloat_err":     {"нет соединения со speed.cloudflare.com", "cannot reach speed.cloudflare.com"},
+
+	// ── wifiscan.go (сканер Wi-Fi-каналов) ───────────────────────────
+	"ws_err_running": {"сканирование каналов уже идёт", "a channel scan is already running"},
 
 	// ── update.go (обновления) ──────────────────────────────────────
 	"upd_title":          {"Обновление", "Update"},

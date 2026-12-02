@@ -83,6 +83,7 @@ type Dashboard struct {
 	watch *WatchMon // фоновые наблюдения за хостами
 	upd   *Updater  // обновления (блок update в /api/state)
 	netDiag *NetDiag // анализатор сети (/api/netdiag)
+	wifi    *WifiScan // сканер Wi-Fi-каналов (/api/wifi)
 
 	archMu sync.Mutex
 	archSt archStatus // экспорт/импорт архива (одна операция за раз)
@@ -187,6 +188,8 @@ func (d *Dashboard) Start() {
 		mux.HandleFunc("/api/netdiag", d.serveNetDiag)
 		mux.HandleFunc("/api/netdiag/start", d.serveNetDiagStart)
 		mux.HandleFunc("/api/netdiag/stop", d.serveNetDiagStop)
+		mux.HandleFunc("/api/wifi", d.serveWifi)
+		mux.HandleFunc("/api/wifi/scan", d.serveWifiScan)
 		mux.HandleFunc("/api/update/check", d.serveUpdateCheck)
 		mux.HandleFunc("/api/update/toggle", d.serveUpdateToggle)
 		mux.HandleFunc("/api/update/install", d.serveUpdateInstall)
