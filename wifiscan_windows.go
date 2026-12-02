@@ -36,16 +36,20 @@ type wlanIfaceListHdr struct {
 const wlanMaxIfaces = 16 // защита от мусора в nItems
 
 func wifiTriggerScan() {
-	var h, negotiated uint32
+	// ВАЖНО: HANDLE в WinAPI — машинное слово (8 байт на x64). uint32 здесь
+	// Windows перезаписал бы соседние переменные стека → порча стека и
+	// падение процесса при первом скане. Так же, как handle в ping_windows.go.
+	var h uintptr
+	var negotiated uint32
 	r1, _, _ := procWlanOpenHandle.Call(2, 0, // 2 = WLAN_API_VERSION_2_0
 		uintptr(unsafe.Pointer(&negotiated)), uintptr(unsafe.Pointer(&h)))
 	if r1 != 0 {
 		return
 	}
-	defer procWlanCloseHandle.Call(uintptr(h), 0)
+	defer procWlanCloseHandle.Call(h, 0)
 
 	var list *wlanIfaceListHdr
-	r1, _, _ = procWlanEnumInterface.Call(uintptr(h), 0, uintptr(unsafe.Pointer(&list)))
+	r1, _, _ = procWlanEnumInterface.Call(h, 0, uintptr(unsafe.Pointer(&list)))
 	if r1 != 0 || list == nil {
 		return
 	}
@@ -57,6 +61,6 @@ func wifiTriggerScan() {
 	}
 	first := uintptr(unsafe.Pointer(list)) + unsafe.Sizeof(*list)
 	for i := 0; i < n; i++ {
-		_, _, _ = procWlanScan.Call(uintptr(h), first+uintptr(i)*wlanIfaceInfoSize, 0, 0, 0)
+		_, _, _ = procWlanScan.Call(h, first+uintptr(i)*wlanIfaceInfoSize, 0, 0, 0)
 	}
 }
