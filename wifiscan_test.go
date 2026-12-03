@@ -103,6 +103,20 @@ func TestParseWifiNetworksJunk(t *testing.T) {
 	}
 }
 
+func TestWsLocationBlocked(t *testing.T) {
+	// URI настроек одинаков во всех локалях — по нему узнаём запрет
+	const loc = "ms-settings:privacy-location"
+	if !wsLocationBlocked("Ошибка\n"+loc+"\nещё") {
+		t.Errorf("wsLocationBlocked(с URI) = false, хочу true")
+	}
+	if wsLocationBlocked("Interface name : Wi-Fi\nThere are 5 networks") {
+		t.Errorf("wsLocationBlocked(обычный вывод) = true, хочу false")
+	}
+	if wsLocationBlocked("") {
+		t.Errorf("wsLocationBlocked(пусто) = true, хочу false")
+	}
+}
+
 // ── разбор «netsh wlan show interfaces» ─────────────────────────────
 
 const wsIfaceEn = `Name                   : Wi-Fi

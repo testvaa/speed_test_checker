@@ -8,3 +8,6 @@ package main
 // работают на всех платформах — их и тестирует CI.
 
 func wifiTriggerScan() {}
+
+// netshDecode — вне Windows netsh не запускается, декодировать нечего.
+func netshDecode(b []byte) string { return string(b) }

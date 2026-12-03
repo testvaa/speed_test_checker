@@ -15,7 +15,6 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -1017,14 +1016,7 @@ func ndDigestText(s netDiagState) string {
 }
 
 // ndNetshWlanOut снимает вывод netsh (Windows; нет netsh/Wi-Fi — пусто).
+// Вывод перекодируется из OEM-кодировки в UTF-8 (см. wsNetshOut).
 func ndNetshWlanOut() string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "netsh", "wlan", "show", "interfaces")
-	cmd.SysProcAttr = hideConsoleSysProcAttr()
-	out, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	return string(out)
+	return wsNetshOut(3*time.Second, "wlan", "show", "interfaces")
 }

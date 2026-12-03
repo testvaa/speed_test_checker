@@ -100,7 +100,8 @@ type wifiBandOut struct {
 type wifiState struct {
 	State     string        `json:"state"`
 	Err       string        `json:"err,omitempty"`
-	Available bool          `json:"available"` // Wi-Fi-адаптер найден
+	Available bool          `json:"available"`          // Wi-Fi-адаптер найден
+	Blocked   string        `json:"blocked,omitempty"` // "location" — Windows требует службы определения местоположения
 	ElapsedMs int64         `json:"elapsedMs"`
 	NetsTotal int           `json:"netsTotal,omitempty"`
 	Cur       *wifiCurOut   `json:"cur,omitempty"`
@@ -118,6 +119,7 @@ type WifiScan struct {
 	durMs   int64
 	lastRun time.Time
 	avail   bool
+	blocked string // "location" — Windows прячет Wi-Fi-список без служб расположения
 	cur     *wifiCur
 	nets    []wifiBss
 	bands   []wifiBandOut
@@ -137,7 +139,8 @@ func (w *WifiScan) Running() bool {
 // Start запускает скан в фоне; ошибки — локализованные тексты (HTTP 409).
 func (w *WifiScan) Start() error {
 	w.mu.Lock()
-	defer w.mu.Unlock()
+	defer w.mu.Unlock() // единственный Unlock: двойной разлок — фатальная
+	// ошибка «unlock of unlocked mutex», убивающая процесс (v1.8.0–v1.8.2)
 	if w.state == wsRunning {
 		return fmt.Errorf("%s", T("ws_err_running"))
 	}
@@ -145,8 +148,9 @@ func (w *WifiScan) Start() error {
 	w.started = time.Now()
 	w.durMs = 0
 	w.err = ""
-	w.mu.Unlock()
 
+	// run() берёт мьютекс только после паузы settle — к тому моменту
+	// Start уже вернётся и defer успеет разлочить
 	go w.run()
 	return nil
 }
@@ -159,6 +163,7 @@ func (w *WifiScan) Snapshot() wifiState {
 		State:     w.state,
 		Err:       w.err,
 		Available: w.avail,
+		Blocked:   w.blocked,
 		NetsTotal: len(w.nets),
 		Bands:     w.bands,
 		Recs:      append([]ndRec(nil), w.recs...),
@@ -193,8 +198,17 @@ func (w *WifiScan) run() {
 	ifaceOut := wifiInterfacesOut()
 	netsOut := wifiNetworksOut()
 
+	// Windows 11 прячет Wi-Fi-данные, пока выключены службы определения
+	// местоположения; в выводе netsh об этом говорит URI настроек —
+	// он одинаков во всех локалях
+	blocked := ""
+	if wsLocationBlocked(ifaceOut) || wsLocationBlocked(netsOut) {
+		blocked = "location"
+	}
+
 	w.mu.Lock()
 	w.avail = ifaceOut != "" || netsOut != "" // нет адаптера/службы — оба пусты
+	w.blocked = blocked
 	var cur *wifiCur
 	if c, ok := parseWifiIface(ifaceOut); ok {
 		cur = &c
@@ -447,6 +461,12 @@ func wsBestRecs(bands []wifiBandOut, nets []wifiBss) []ndRec {
 
 // ── разбор вывода netsh (чистые функции, тестируются) ───────────────
 
+// wsLocationBlocked — netsh сообщила про запрет на Wi-Fi-данные без
+// служб определения местоположения (URI настроек одинаков во всех локалях).
+func wsLocationBlocked(out string) bool {
+	return strings.Contains(out, "ms-settings:privacy-location")
+}
+
 // wsLine — «ключ : значение» из строки netsh; значение может быть пустым
 // (скрытая сеть печатает «SSID 1 :» без имени).
 func wsLine(ln string) (key, val string, ok bool) {
@@ -633,20 +653,36 @@ func (d *Dashboard) serveWifiScan(w http.ResponseWriter, r *http.Request) {
 
 // ── вызовы netsh (Windows; нет netsh/Wi-Fi — пусто) ─────────────────
 
-// wsNetshOut — вывод netsh с таймаутом.
+// wsNetshOut — вывод netsh с таймаутом, перекодированный в UTF-8.
+// Используется и анализатором сети (ndNetshWlanOut). Текст нужен даже при
+// ненулевом коде выхода: «службы расположения выключены» netsh печатает
+// в stdout и завершается с ошибкой.
 func wsNetshOut(timeout time.Duration, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "netsh", args...)
 	cmd.SysProcAttr = hideConsoleSysProcAttr()
 	out, err := cmd.Output()
-	if err != nil {
+	if err != nil && len(out) == 0 {
 		return ""
 	}
-	return string(out)
+	return netshDecode(out)
 }
 
 func wifiInterfacesOut() string { return wsNetshOut(5*time.Second, "wlan", "show", "interfaces") }
 func wifiNetworksOut() string {
 	return wsNetshOut(8*time.Second, "wlan", "show", "networks", "mode=bssid")
+}
+
+// serveWifiFixLocation открывает настройки расположения Windows (туда
+// ведёт подсказка на карточке, когда Wi-Fi-данные спрятаны за службой
+// определения местоположения).
+func (d *Dashboard) serveWifiFixLocation(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, T("err_post_only"), http.StatusMethodNotAllowed)
+		return
+	}
+	wifiOpenLocationSettings() // best effort; нет — на других ОС
+	w.WriteHeader(http.StatusNoContent)
 }

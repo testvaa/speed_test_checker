@@ -193,6 +193,7 @@ func (d *Dashboard) Start() {
 		mux.HandleFunc("/api/netdiag/stop", d.serveNetDiagStop)
 		mux.HandleFunc("/api/wifi", d.serveWifi)
 		mux.HandleFunc("/api/wifi/scan", d.serveWifiScan)
+		mux.HandleFunc("/api/wifi/fixlocation", d.serveWifiFixLocation)
 		mux.HandleFunc("/api/update/check", d.serveUpdateCheck)
 		mux.HandleFunc("/api/update/toggle", d.serveUpdateToggle)
 		mux.HandleFunc("/api/update/install", d.serveUpdateInstall)

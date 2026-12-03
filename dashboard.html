@@ -780,6 +780,7 @@ try{if(localStorage.getItem("stt_lang")==="en"){document.documentElement.lang="e
 
     <div class="nd-actions">
       <button class="btn" id="wfScanBtn" data-i18n="wf_scan">▶ Сканировать каналы</button>
+      <button class="btn" id="wfFixLocBtn" type="button" style="display:none" data-i18n="wf_fix_loc">📍 Открыть настройки расположения</button>
     </div>
   </div>
 
@@ -1206,6 +1207,8 @@ ru: {
   wf_channel:"канал",
   wf_no_wifi:"нет подключения по Wi-Fi", wf_no_wifi_hint:"Wi-Fi-адаптер не найден или выключен — карта каналов недоступна",
   wf_cable_hint:"видимо, работает кабель — карта видна, но «своего» канала нет",
+  wf_blocked_loc:"Windows прячет Wi-Fi-сети, пока выключены службы определения местоположения. Нажмите кнопку ниже, включите «Службы определения местоположения» и отсканируйте снова.",
+  wf_fix_loc:"📍 Открыть настройки расположения",
   wf_band:b=>b+" ГГц", wf_nets_seen:n=>"сетей видно: "+n,
   wf_dfs:"радарный (DFS) — роутер покидает его при обнаружении радара",
   wf_tip:(ch,nets,load)=>"канал "+ch+" · сетей прямо на нём: "+nets+" · загруженность "+load+"%",
@@ -1347,6 +1350,8 @@ en: {
   wf_channel:"channel",
   wf_no_wifi:"no Wi-Fi connection", wf_no_wifi_hint:"No Wi-Fi adapter found, or Wi-Fi is turned off — the channel map is unavailable",
   wf_cable_hint:"likely on a cable — the map still works, but there is no “your” channel",
+  wf_blocked_loc:"Windows hides Wi-Fi networks while location services are off. Press the button below, enable “Location services” and scan again.",
+  wf_fix_loc:"📍 Open location settings",
   wf_band:b=>b+" GHz", wf_nets_seen:n=>"networks seen: "+n,
   wf_dfs:"radar (DFS) — the router leaves this channel when radar is detected",
   wf_tip:(ch,nets,load)=>"channel "+ch+" · networks right on it: "+nets+" · congestion "+load+"%",
@@ -2956,11 +2961,16 @@ function renderWF(){
   setShown($("wfIdle"), !running && !hasData && s.state !== "error");
   setShown($("wfRun"), running);
   setShown($("wfBody"), hasData);
-  // без адаптера вступление объясняет причину, а не зовёт сканировать
+  // вступление объясняет причину: нет данных из-за служб расположения,
+  // нет адаптера — или просто зовёт сканировать
+  const blockedLoc = s.blocked === "location";
+  setShown($("wfFixLocBtn"), blockedLoc && !running);
   const intro = $("wfIdle").firstElementChild;
-  const introTxt = !s.available && s.state !== "idle" && s.state !== "running"
-    ? t("wf_no_wifi_hint")
-    : t("wf_intro");
+  const introTxt = blockedLoc
+    ? t("wf_blocked_loc")
+    : (!s.available && s.state !== "idle" && s.state !== "running"
+      ? t("wf_no_wifi_hint")
+      : t("wf_intro"));
   if (intro.textContent !== introTxt) intro.textContent = introTxt;
 
   // статусная строка по состоянию; нет адаптера — это отдельный случай
@@ -3112,6 +3122,10 @@ $("wfScanBtn").addEventListener("click", async () => {
     }
   }catch(e){}
   loadWF();
+});
+$("wfFixLocBtn").addEventListener("click", async () => {
+  try{ await fetch("/api/wifi/fixlocation", {method:"POST"}); }catch(e){}
+  // настройки открылись на экране пользователя; включит службы — нажмёт скан
 });
 
 /* ── тема: тёмная/светлая ──────────────────────────────────────────── */
