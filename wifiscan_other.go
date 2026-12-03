@@ -9,5 +9,8 @@ package main
 
 func wifiTriggerScan() {}
 
+// wifiOpenLocationSettings — вне Windows некуда открывать настройки.
+func wifiOpenLocationSettings() {}
+
 // netshDecode — вне Windows netsh не запускается, декодировать нечего.
 func netshDecode(b []byte) string { return string(b) }
