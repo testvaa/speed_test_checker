@@ -2,6 +2,7 @@ import { NetBackground } from "@/components/NetBackground";
 import { DashboardDemo, Benefits, Badges } from "@/components/DashboardDemo";
 import { ScrollGlobe, type SGSection } from "@/components/ScrollGlobe";
 import { Card } from "@/components/ui/card";
+import wifiShot from "@/assets/wifi-analyzer.png";
 
 const GH = "https://github.com/testvaa/speed_test_checker";
 const DL_WIN = GH + "/releases/latest/download/SpeedTestTray.exe";
@@ -177,6 +178,19 @@ const sections: SGSection[] = [
     description:
       "Маленькая утилита для Windows, macOS и Linux живёт в трее и сама, по расписанию, отвечает на все вопросы выше — цифрами: регулярно проверяет канал через API Cloudflare, копит статистику локально, подсказывает лучшую локацию VPN и сообщает о проблемах уведомлениями.",
     features: solutionFeatures,
+    children: (
+      <figure className="mx-auto w-full max-w-[880px] space-y-2 pt-2">
+        <img
+          src={wifiShot}
+          alt="Wi-Fi-анализатор в дашборде: каналы 2,4 и 5 ГГц полосками загруженности, свой канал 6 выделен рамкой, рекомендация — канал 1"
+          className="w-full rounded-xl border border-line bg-panel"
+          loading="lazy"
+        />
+        <figcaption className="text-center font-mono text-[12px] text-dimmer">
+          Wi-Fi-анализатор (демо-данные): канал 6 — самый забитый, программа предлагает канал 1 и переезд на 5 ГГц
+        </figcaption>
+      </figure>
+    ),
   },
   {
     id: "start",
