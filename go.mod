@@ -4,6 +4,7 @@ go 1.27.3
 
 require (
 	fyne.io/systray v1.12.2
+	github.com/deploymenttheory/go-bindings-win32 v0.7.0
 	github.com/shirou/gopsutil/v4 v4.26.10
 	golang.org/x/sys v0.49.0
 )

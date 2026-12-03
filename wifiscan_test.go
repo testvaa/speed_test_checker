@@ -161,6 +161,39 @@ func TestParseWifiIface(t *testing.T) {
 
 // ── полосы, веса, нагрузка ──────────────────────────────────────────
 
+func TestWifiFreqToCh(t *testing.T) {
+	cases := []struct {
+		khz  uint32
+		band string
+		ch   int
+	}{
+		{2412000, "2.4", 1}, {2437000, "2.4", 6}, {2472000, "2.4", 13},
+		{2484000, "2.4", 14}, // канал 14 — только Япония
+		{5180000, "5", 36}, {5190000, "5", 38},
+		{5500000, "5", 100}, {5825000, "5", 165},
+		{5955000, "6", 1}, {6135000, "6", 37},
+		{0, "", 0}, {2411000, "", 0}, {2490000, "", 0}, {5900000, "", 0},
+	}
+	for _, c := range cases {
+		band, ch := wifiFreqToCh(c.khz)
+		if band != c.band || ch != c.ch {
+			t.Errorf("wifiFreqToCh(%d) = (%q,%d), хочу (%q,%d)", c.khz, band, ch, c.band, c.ch)
+		}
+	}
+}
+
+func TestWifiDbmToPct(t *testing.T) {
+	cases := []struct {
+		dbm int32
+		pct int
+	}{{-40, 100}, {-50, 100}, {-75, 50}, {-90, 20}, {-100, 0}, {-110, 0}}
+	for _, c := range cases {
+		if got := wifiDbmToPct(c.dbm); got != c.pct {
+			t.Errorf("wifiDbmToPct(%d) = %d, хочу %d", c.dbm, got, c.pct)
+		}
+	}
+}
+
 func TestClassifyBand(t *testing.T) {
 	cases := []struct {
 		ch   int

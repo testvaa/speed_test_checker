@@ -12,6 +12,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -185,7 +186,12 @@ func (w *WifiScan) Snapshot() wifiState {
 	return st
 }
 
-// run — сам скан: триггер → пауза → два вызова netsh → оценка.
+// errWifiAccessDenied — wlanapi отвечает ERROR_ACCESS_DENIED (5), когда
+// Windows прячет Wi-Fi-данные без служб определения местоположения.
+var errWifiAccessDenied = errors.New("wlanapi: access denied")
+
+// run — сам скан: триггер → пауза → BSS-список (биндинги wlanapi; запасной
+// источник — netsh) → оценка.
 func (w *WifiScan) run() {
 	defer func() {
 		if r := recover(); r != nil {
@@ -195,25 +201,34 @@ func (w *WifiScan) run() {
 	wifiTriggerScan() // попросить адаптер обновить список (best effort)
 	time.Sleep(wsSettle)
 
-	ifaceOut := wifiInterfacesOut()
-	netsOut := wifiNetworksOut()
+	var nets []wifiBss
+	var cur *wifiCur
+	var avail bool
+	var blocked string
 
-	// Windows 11 прячет Wi-Fi-данные, пока выключены службы определения
-	// местоположения; в выводе netsh об этом говорит URI настроек —
-	// он одинаков во всех локалях
-	blocked := ""
-	if wsLocationBlocked(ifaceOut) || wsLocationBlocked(netsOut) {
-		blocked = "location"
+	nets, cur, err := wifiAcquireNative()
+	switch {
+	case err == nil:
+		avail = true
+	case errors.Is(err, errWifiAccessDenied):
+		// адаптер есть, но Windows прячет данные без служб местоположения
+		avail, blocked = true, "location"
+	default:
+		// запасной источник — текстовый netsh (не-Windows, нет адаптера…)
+		ifaceOut := wifiInterfacesOut()
+		netsOut := wifiNetworksOut()
+		if wsLocationBlocked(ifaceOut) || wsLocationBlocked(netsOut) {
+			blocked = "location"
+		}
+		avail = ifaceOut != "" || netsOut != ""
+		if c, ok := parseWifiIface(ifaceOut); ok {
+			cur = &c
+		}
+		nets = parseWifiNetworks(netsOut)
 	}
 
 	w.mu.Lock()
-	w.avail = ifaceOut != "" || netsOut != "" // нет адаптера/службы — оба пусты
-	w.blocked = blocked
-	var cur *wifiCur
-	if c, ok := parseWifiIface(ifaceOut); ok {
-		cur = &c
-	}
-	nets := parseWifiNetworks(netsOut)
+	w.avail, w.blocked = avail, blocked
 	w.cur, w.nets = cur, nets
 	w.mu.Unlock()
 
@@ -465,6 +480,36 @@ func wsBestRecs(bands []wifiBandOut, nets []wifiBss) []ndRec {
 // служб определения местоположения (URI настроек одинаков во всех локалях).
 func wsLocationBlocked(out string) bool {
 	return strings.Contains(out, "ms-settings:privacy-location")
+}
+
+// wifiFreqToCh — центральная частота канала в кГц → полоса и номер канала;
+// "" и 0 — частота вне известных диапазонов. 2.4: f = 2412 + 5·(ch−1) плюс
+// отдельный японский ch14 (2484 МГц, вне 5-МГц решётки); 5 ГГц:
+// f = 5180 + 5·(ch−36); 6 ГГц: f = 5955 + 5·(ch−1).
+func wifiFreqToCh(khz uint32) (string, int) {
+	switch {
+	case khz == 2484000:
+		return "2.4", 14
+	case khz >= 2412000 && khz <= 2472000:
+		return "2.4", int((khz-2412000)/5000) + 1
+	case khz >= 5160000 && khz <= 5885000:
+		return "5", int((khz-5180000+2500)/5000) + 36
+	case khz >= 5955000 && khz <= 7115000:
+		return "6", int((khz-5955000)/5000) + 1
+	}
+	return "", 0
+}
+
+// wifiDbmToPct — dBm → качество сигнала %, стандартная шкала Windows
+// (−100 dBm → 0 %, −50 dBm и сильнее → 100 %).
+func wifiDbmToPct(dbm int32) int {
+	switch {
+	case dbm >= -50:
+		return 100
+	case dbm <= -100:
+		return 0
+	}
+	return int(2 * (dbm + 100))
 }
 
 // wsLine — «ключ : значение» из строки netsh; значение может быть пустым
