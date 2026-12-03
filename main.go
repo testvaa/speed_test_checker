@@ -17,20 +17,20 @@ type app struct {
 	cfg     *Config
 	cfgPath string
 
-	trigger  chan struct{} // «проверить сейчас»
-	reset    chan struct{} // интервал изменился — пересчитать ожидание
-	netReset chan struct{} // частота опроса сети изменилась
-	running  atomic.Bool   // защита от наложения проверок
-	rateStrikes atomic.Int32 // подряд 429 от Cloudflare (для паузы автопроверок)
-	ui       *TrayUI
-	notif    notifier
-	netMon   *NetMon
-	watch    *WatchMon
-	dash     *Dashboard
-	agent    *Agent
-	upd      *Updater
-	netDiag  *NetDiag
-	wifi     *WifiScan
+	trigger     chan struct{} // «проверить сейчас»
+	reset       chan struct{} // интервал изменился — пересчитать ожидание
+	netReset    chan struct{} // частота опроса сети изменилась
+	running     atomic.Bool   // защита от наложения проверок
+	rateStrikes atomic.Int32  // подряд 429 от Cloudflare (для паузы автопроверок)
+	ui          *TrayUI
+	notif       notifier
+	netMon      *NetMon
+	watch       *WatchMon
+	dash        *Dashboard
+	agent       *Agent
+	upd         *Updater
+	netDiag     *NetDiag
+	wifi        *WifiScan
 }
 
 // version — версия бинарника; релизная сборка прошивает её через
@@ -123,11 +123,14 @@ func main() {
 	a.watch.Start()
 	a.upd = NewUpdater(cfg.AutoUpdateEnabled())
 	a.upd.OnNotify(a.onUpdNotify)
-	a.upd.OnChanged(func(updateState) { // трей появится позже — nil-проверка внутри
+	a.upd.OnChanged(func(s updateState) { // трей появится позже — nil-проверка внутри
 		if a.ui != nil {
 			a.ui.updateChanged(a.upd.Snapshot())
 		}
+		updPopPush(s) // плашка обновления у трея: прогресс/готово/ошибка
 	})
+	updPopOnCancel = a.upd.Cancel
+	updPopOnApply = a.upd.Apply
 	a.upd.OnRestart(func() { systray.Quit() })
 	a.dash.SetUpdater(a.upd)
 	a.netDiag = NewNetDiag()
@@ -153,7 +156,7 @@ func main() {
 		a.netMon.Save()
 		a.agent.Stop() // при выходе останавливаем llama-server
 		a.watch.Stop()
-		a.upd.Stop()   // и закачку обновления, если она шла
+		a.upd.Stop()     // и закачку обновления, если она шла
 		a.netDiag.Stop() // и диагностику сети, если она шла
 	})
 }

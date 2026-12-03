@@ -803,6 +803,8 @@ try{if(localStorage.getItem("stt_lang")==="en"){document.documentElement.lang="e
         data-i18n-tip="proc_active_tip" title="Только процессы с активностью" data-i18n="proc_only_active">активные</button>
       <button class="foot-btn" id="procNoLocal" type="button"
         data-i18n-tip="proc_nolocal_tip" title="Скрыть loopback-соединения (127.0.0.1, ::1)" data-i18n="proc_no_local">без локальных</button>
+      <button class="foot-btn" id="procDataUse" type="button" style="display:none"
+        data-i18n-tip="proc_du_tip" title="Точный расход по приложениям за 30 дней — считает сама Windows (включая UDP). Откроется страница настроек" data-i18n="proc_datause">расход за месяц ↗</button>
     </div>
     <div class="proc-body" id="procBody">
       <div class="proc-empty" data-i18n="proc_collecting">снимаю данные…</div>
@@ -1086,7 +1088,7 @@ ru: {
   proc_tip:"Процессы и их сетевые соединения", who_uses:"кто потребляет интернет",
   tab_procs:"Процессы", tab_conns:"Соединения", hide_panel:"Скрыть панель",
   proc_collecting:"снимаю данные…",
-  proc_note:"активность ≈ — счётчики ввода-вывода процесса (диск + сеть); точный сетевой счётчик в Windows требует прав администратора. Имена хостов определяются в течение пары секунд, локальные адреса не разрешаются.",
+  proc_note:"активность ≈ — счётчики ввода-вывода процесса (диск + сеть); точный сетевой счётчик в Windows требует прав администратора. Имена хостов — из кэша DNS Windows и reverse-DNS (появляются за пару секунд); у svchost.exe показаны конкретные службы; точный расход по приложениям за месяц — кнопка «расход за месяц» (страница настроек Windows).",
   analytics:"Аналитика измерений", an_hint:"фильтры применяются ко всем трём блокам ниже",
   reset_all:"✕ сбросить всё", reset_all_tip:"Сбросить все фильтры",
   location:"Локация", time_of_day:"Время суток", any:"любое",
@@ -1137,6 +1139,8 @@ ru: {
   proc_only_active:"активные", proc_active_tip:"Только процессы с активностью ≥ 1 Б/с",
   proc_no_local:"без локальных", proc_nolocal_tip:"Скрыть loopback-соединения (127.0.0.1, ::1)",
   proc_flt_empty:"по фильтрам ничего не найдено",
+  proc_datause:"расход за месяц ↗",
+  proc_du_tip:"Точный расход по приложениям за 30 дней — считает сама Windows (включая UDP). Откроется страница настроек",
   ag_off:"не запущен — нажмите «Инициализировать»", ag_starting:"запускаюсь", ag_ready:"на связи",
   ag_model:" · модель ", ag_local:" · всё локально", ag_error:"ошибка", ag_retry:"Повторить",
   ag_can_do:"Что он умеет", ag_hint:"После инициализации пишите в чате, например:",
@@ -1229,7 +1233,7 @@ en: {
   proc_tip:"Processes and their network connections", who_uses:"who is using the network",
   tab_procs:"Processes", tab_conns:"Connections", hide_panel:"Hide the panel",
   proc_collecting:"collecting data…",
-  proc_note:"activity ≈ — process I/O counters (disk + network); an exact network counter on Windows requires administrator rights. Host names resolve within a couple of seconds; local addresses are not resolved.",
+  proc_note:"activity ≈ — process I/O counters (disk + network); an exact network counter on Windows requires administrator rights. Host names come from the Windows DNS cache and reverse DNS (appear within a couple of seconds); svchost.exe is shown as its actual services; exact per-app monthly usage — the «data usage per month» button (Windows settings page).",
   analytics:"Measurement analytics", an_hint:"filters apply to all three sections below",
   reset_all:"✕ reset all", reset_all_tip:"Reset all filters",
   location:"Location", time_of_day:"Time of day", any:"any",
@@ -1280,6 +1284,8 @@ en: {
   proc_only_active:"active", proc_active_tip:"Only processes with activity ≥ 1 B/s",
   proc_no_local:"no loopback", proc_nolocal_tip:"Hide loopback connections (127.0.0.1, ::1)",
   proc_flt_empty:"nothing matches the filters",
+  proc_datause:"data usage per month ↗",
+  proc_du_tip:"Exact per-app usage over 30 days — counted by Windows itself (UDP included). Opens the Windows settings page",
   ag_off:"not running — press Initialize", ag_starting:"starting", ag_ready:"connected",
   ag_model:" · model ", ag_local:" · all local", ag_error:"error", ag_retry:"Retry",
   ag_can_do:"What it can do", ag_hint:"After initialization, type in the chat, for example:",
@@ -2144,9 +2150,9 @@ function syncProcFltUI(){
 }
 function procFilterProcs(rows){
   return rows.filter(p => {
-    const name = p.name || ("pid "+p.pid);
+    const disp = p.label || p.name || ("pid "+p.pid);
     const hosts = p.hosts || [];
-    if (procFlt.q && !(name+" "+hosts.join(" ")+" pid"+p.pid).toLowerCase().includes(procFlt.q)) return false;
+    if (procFlt.q && !(disp+" "+(p.name || "")+" "+hosts.join(" ")+" pid"+p.pid).toLowerCase().includes(procFlt.q)) return false;
     if (procFlt.active && p.bps < 1) return false;
     if (procFlt.noLocal && hosts.length > 0 && hosts.every(isLoopback)) return false;
     return true;
@@ -2154,8 +2160,8 @@ function procFilterProcs(rows){
 }
 function procFilterConns(rows){
   return rows.filter(c => {
-    const name = c.name || ("pid "+c.pid);
-    if (procFlt.q && !(name+" "+(c.host || "")+" "+(c.remote || "")+" pid"+c.pid).toLowerCase().includes(procFlt.q)) return false;
+    const disp = c.label || c.name || ("pid "+c.pid);
+    if (procFlt.q && !(disp+" "+(c.name || "")+" "+(c.host || "")+" "+(c.remote || "")+" "+(c.srv || "")+" pid"+c.pid).toLowerCase().includes(procFlt.q)) return false;
     if (procFlt.noLocal && isLoopback(c.remote || "")) return false;
     return true;
   });
@@ -2199,6 +2205,11 @@ $("procNoLocal").addEventListener("click", () => {
   procFlt.noLocal = !procFlt.noLocal;
   syncProcFltUI(); saveProcFlt(); renderProc();
 });
+// «Расход за месяц»: страница Windows «Использование данных» — точный
+// учёт по приложениям за 30 дней считает сама система (включая UDP)
+$("procDataUse").addEventListener("click", async () => {
+  try{ await fetch("/api/procnet/datausage", {method:"POST"}); }catch(e){}
+});
 buildProcSort();
 syncProcFltUI();
 if (procFlt.q) $("procSearch").value = procFlt.q;
@@ -2221,6 +2232,8 @@ async function loadProcnet(){
 function renderProc(){
   if (!procOpen || !pn) return;
   $("procHint").textContent = t("proc_refresh", Math.round(rateMs/1000));
+  // «расход за месяц» — только там, где есть страница настроек Windows
+  $("procDataUse").style.display = (st && st.autostartOk) ? "" : "none";
   const body = $("procBody");
   if (procTab === "procs"){
     const all = pn.procs || [];
@@ -2239,8 +2252,9 @@ function renderProc(){
       // (строки, где хосты только локальные, отсеяны фильтром выше)
       const hosts = (procFlt.noLocal ? (p.hosts || []).filter(h => !isLoopback(h)) : (p.hosts || []))
         .join(" · ") + (p.hostsMore ? " +"+p.hostsMore : "");
-      return '<div class="pr-row" title="'+esc(hosts)+'">'+
-        '<span class="pr-name">'+esc(p.name || ("pid "+p.pid))+'</span>'+
+      const disp = p.label || p.name || ("pid "+p.pid);
+      return '<div class="pr-row" title="'+esc(disp+" · "+hosts)+'">'+
+        '<span class="pr-name">'+esc(disp)+'</span>'+
         '<span class="pr-hosts">'+esc(hosts)+'</span>'+
         '<span class="pr-conns">'+p.conns+' '+esc(t("conns_short"))+'</span>'+
         '<span class="pr-bps'+(p.bps < 1 ? " zero" : "")+'">≈ '+fmtBps(p.bps)+'</span></div>';
@@ -2258,11 +2272,12 @@ function renderProc(){
     }
     rows.sort(PROC_CMP.conns[procFlt.sort] || PROC_CMP.conns.proc);
     body.innerHTML = rows.map(c => {
+      const disp = c.label || c.name || ("pid "+c.pid);
       const port = c.remote.slice(c.remote.lastIndexOf(":")+1);
       const main = c.host ? c.host+":"+port : c.remote;
-      const proto = c.proto + (c.state ? " · " + c.state.toLowerCase() : "");
-      return '<div class="cn-row" title="'+esc((c.name||("pid "+c.pid))+" → "+c.remote)+'">'+
-        '<span class="cn-name">'+esc(c.name || ("pid "+c.pid))+'</span>'+
+      const proto = c.proto + (c.state ? " · " + c.state.toLowerCase() : "") + (c.srv ? " · " + c.srv : "");
+      return '<div class="cn-row" title="'+esc(disp+" → "+(c.host||c.remote))+'">'+
+        '<span class="cn-name">'+esc(disp)+'</span>'+
         '<span class="cn-proto">'+esc(proto)+'</span>'+
         '<span class="cn-remote"><b>'+esc(main)+'</b>'+
         (c.host && c.remote ? " · "+esc(c.remote) : "")+'</span></div>';

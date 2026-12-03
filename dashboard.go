@@ -77,16 +77,16 @@ type Dashboard struct {
 	ratePause bool      // пауза автопроверок после 429 от Cloudflare
 	nextCheck time.Time // когда следующая автопроверка
 
-	proc  *ProcNet  // «кто потребляет интернет» для /api/procnet
-	agent *Agent    // ИИ-агент (инициализация + чат)
-	net   *NetMon   // монитор трафика (строка traffic архива)
-	watch *WatchMon // фоновые наблюдения за хостами
-	upd   *Updater  // обновления (блок update в /api/state)
-	netDiag *NetDiag // анализатор сети (/api/netdiag)
+	proc    *ProcNet  // «кто потребляет интернет» для /api/procnet
+	agent   *Agent    // ИИ-агент (инициализация + чат)
+	net     *NetMon   // монитор трафика (строка traffic архива)
+	watch   *WatchMon // фоновые наблюдения за хостами
+	upd     *Updater  // обновления (блок update в /api/state)
+	netDiag *NetDiag  // анализатор сети (/api/netdiag)
 	wifi    *WifiScan // сканер Wi-Fi-каналов (/api/wifi)
 
-	autoStartGet    func() bool  // текущее состояние автозапуска (для /api/state)
-	onToggleAutostart func(bool) // переключить автозапуск (реестр + config)
+	autoStartGet      func() bool // текущее состояние автозапуска (для /api/state)
+	onToggleAutostart func(bool)  // переключить автозапуск (реестр + config)
 
 	archMu sync.Mutex
 	archSt archStatus // экспорт/импорт архива (одна операция за раз)
@@ -180,6 +180,7 @@ func (d *Dashboard) Start() {
 		mux.HandleFunc("/api/netrate", d.serveNetRate)
 		mux.HandleFunc("/api/lang", d.serveLang)
 		mux.HandleFunc("/api/procnet", d.serveProcNet)
+		mux.HandleFunc("/api/procnet/datausage", d.serveDataUsage)
 		mux.HandleFunc("/api/agent", d.serveAgent)
 		mux.HandleFunc("/api/agent/init", d.serveAgentInit)
 		mux.HandleFunc("/api/agent/stop", d.serveAgentStop)
@@ -348,13 +349,13 @@ type dashState struct {
 	RatePause   bool         `json:"ratePause"`           // пауза автопроверок после 429
 	NextCheck   string       `json:"nextCheck,omitempty"` // RFC3339 следующей автопроверки
 	Lang        string       `json:"lang"`
-		Watch       []WatchJob   `json:"watch,omitempty"`
-		Agent       *agentStatus `json:"agent,omitempty"`
-		Update      *updateState `json:"update,omitempty"`
-		NetDiag     string       `json:"netdiag,omitempty"` // состояние анализатора сети
-		Autostart   bool         `json:"autostart"`         // автозапуск при старте Windows
-		AutostartOK bool         `json:"autostartOk"`       // платформа поддерживает автозапуск
-	}
+	Watch       []WatchJob   `json:"watch,omitempty"`
+	Agent       *agentStatus `json:"agent,omitempty"`
+	Update      *updateState `json:"update,omitempty"`
+	NetDiag     string       `json:"netdiag,omitempty"` // состояние анализатора сети
+	Autostart   bool         `json:"autostart"`         // автозапуск при старте Windows
+	AutostartOK bool         `json:"autostartOk"`       // платформа поддерживает автозапуск
+}
 
 func (d *Dashboard) serveState(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
@@ -379,7 +380,7 @@ func (d *Dashboard) serveState(w http.ResponseWriter, r *http.Request) {
 			}
 			return ""
 		}(),
-		Lang:        Lang(),
+		Lang: Lang(),
 	}
 	upd := d.upd
 	for _, p := range d.series {
@@ -632,6 +633,22 @@ func (d *Dashboard) serveProcNet(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// serveDataUsage открывает страницу «Использование данных» в настройках
+// Windows: точный расход по приложениям за 30 дней (включая UDP) считает
+// сама система — кнопка «расход за месяц» на карточке.
+func (d *Dashboard) serveDataUsage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, T("err_post_only"), http.StatusMethodNotAllowed)
+		return
+	}
+	if err := openDataUsage(); err != nil {
+		http.Error(w, T("err_unavailable"), http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // agentOf возвращает агента или пишет 503.
