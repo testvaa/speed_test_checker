@@ -360,7 +360,17 @@
   .conn-lost.show{display:block}
 
   /* ── Анализ сети ──────────────────────────────────────────── */
-  .nd-head{display:flex;align-items:center;gap:10px}
+  /* шапка кликабельна: сворачивает карточку (шеврон в стиле .as-chev) */
+  .nd-head{display:flex;align-items:center;gap:10px;cursor:pointer;user-select:none}
+  .nd-head:focus-visible{outline:1px solid var(--dim);outline-offset:4px}
+  .nd-chev{width:22px;height:22px;flex:none;display:flex;align-items:center;
+    justify-content:center;border-radius:50%;color:var(--dim);
+    transition:transform .2s ease}
+  .nd-head:hover .nd-chev{color:var(--txt2)}
+  .nd-head.open .nd-chev{transform:rotate(180deg)}
+  /* свёрнутая карточка: остаётся только шапка с титулом и статусом */
+  #ndCard.folded>:not(.nd-head),#wifiCard.folded>:not(.nd-head){display:none}
+  @media (prefers-reduced-motion: reduce){.nd-chev{transition:none}}
   .nd-title{font-size:14.5px;font-weight:650}
   .nd-sub{margin-top:2px;font:11.5px var(--mono);color:var(--dimmer)}
   .nd-status{margin-left:auto;font:11.5px var(--mono);color:var(--dim);text-align:right}
@@ -623,6 +633,24 @@
   .bubble.user{align-self:flex-end;background:#22222a;color:var(--txt2);border:1px solid var(--border2)}
   html.light .bubble.user{background:#dbe7fa;color:#23405f;border-color:#c3d6f2}
   .bubble.bot{align-self:flex-start;background:var(--card2);color:var(--txt2);border:1px solid var(--border)}
+  /* «⚙ инструменты» — след выполненных инструментов под ответом агента */
+  .chat-tools{align-self:flex-start;max-width:88%;margin-top:-8px;
+    border:1px solid var(--border);border-radius:10px;background:var(--card2);
+    overflow:hidden}
+  .chat-tools-head{display:flex;align-items:center;gap:7px;padding:6px 12px;
+    cursor:pointer;user-select:none;font:11.5px var(--mono);color:var(--dim)}
+  .chat-tools-head:hover{color:var(--txt2)}
+  .chat-tools-head .ct-chev{display:inline-flex;transition:transform .2s ease}
+  .chat-tools.open .chat-tools-head .ct-chev{transform:rotate(180deg)}
+  .chat-tools-body{display:none;padding:2px 12px 8px;max-height:260px;overflow:auto}
+  .chat-tools.open .chat-tools-body{display:block}
+  .chat-tools-row{padding:5px 0;border-top:1px solid var(--border)}
+  .chat-tools-row:first-child{border-top:none}
+  .chat-tools-name{font:11.5px var(--mono);color:var(--dim)}
+  .chat-tools-obs{margin-top:2px;font:11.5px var(--mono);color:var(--txt2);
+    white-space:pre-wrap;word-wrap:break-word}
+  .chat-tools-dur{color:var(--dim)}
+  @media (prefers-reduced-motion: reduce){.chat-tools-head .ct-chev{transition:none}}
   .chat-row{display:flex;gap:8px;margin-top:10px}
   .chat-row input{flex:1;min-width:0;background:var(--btn);border:1px solid var(--border2);
     border-radius:8px;color:var(--txt2);font:13px var(--sans);padding:8px 12px}
@@ -700,7 +728,8 @@ try{if(localStorage.getItem("stt_lang")==="en"){document.documentElement.lang="e
 
   <!-- Анализ сети: диагностика соединения и рекомендации по улучшению -->
   <div class="card" id="ndCard">
-    <div class="nd-head">
+    <div class="nd-head" id="ndHead" role="button" tabindex="0" aria-expanded="true"
+      data-i18n-tip="nd_fold_tip" title="Свернуть или развернуть карточку">
       <span class="nd-title" data-i18n="na_title">Анализ сети</span>
       <span class="nd-status" id="ndStatus"></span>
     </div>
@@ -756,7 +785,8 @@ try{if(localStorage.getItem("stt_lang")==="en"){document.documentElement.lang="e
   <!-- Wi-Fi: карта загруженности каналов и рекомендация, куда
        переставить роутер -->
   <div class="card" id="wifiCard">
-    <div class="nd-head">
+    <div class="nd-head" id="wfHead" role="button" tabindex="0" aria-expanded="true"
+      data-i18n-tip="nd_fold_tip" title="Свернуть или развернуть карточку">
       <span class="nd-title" data-i18n="wf_title">Wi-Fi: каналы</span>
       <span class="nd-status" id="wfStatus"></span>
     </div>
@@ -1173,6 +1203,7 @@ ru: {
   upd_m_text:"Приложение закроется и откроется уже обновлённым. Дашборд на несколько секунд потеряет связь и восстановится сам.",
   upd_m_ok:"↻ Перезапустить",
   na_title:"Анализ сети",
+  nd_fold_tip:"Свернуть или развернуть карточку",
   na_intro:"Диагностика за ~30 секунд: локальная сеть, канал провайдера, DNS и задержка под нагрузкой — с рекомендациями по улучшению соединения.",
   na_start:"▶ Запустить диагностику", na_stop:"■ остановить", na_again:"↻ Запустить снова",
   na_btn_running:"⏳ Идёт диагностика…",
@@ -1189,6 +1220,7 @@ ru: {
   na_dns_system:"системный", na_dns_line:(ms,ok)=>ms+" мс · "+ok,
   na_idle:"без нагрузки", na_down:"под загрузкой", na_up:"под отдачей",
   na_grade:"оценка", na_recs:"Рекомендации",
+  chat_tools:"инструменты", seconds_short:"с",
   na_rt_run:"идёт анализ", na_rt_done:"результат",
   na_copy:"копировать рекомендации", na_copied:"скопировано",
   na_grade_word:s=>s>=85?"отлично":s>=70?"хорошо":s>=55?"терпимо":"плохо",
@@ -1219,6 +1251,8 @@ ru: {
   wf_note:"чем выше полоска — тем шумнее канал; ваш канал выделен рамкой. На 2.4 ГГц мешают и соседние каналы — «чистых» мест всего три: 1, 6 и 11.",
   rec_wf_empty:"Вокруг не видно чужих Wi-Fi-сетей — эфир чистый, подойдёт любой канал.",
   rec_wf_keep:a=>"Ваш канал "+a.ch+" ("+a.band+" ГГц) — один из самых свободных: переставлять роутер не нужно.",
+  rec_wf_onrec:a=>"Вы на рекомендованном канале "+a.ch+" ("+a.band+" ГГц), загрузка сейчас "+a.load+"% — пока всё в порядке, следим за эфиром.",
+  rec_wf_churn:a=>"На вашем канале "+a.cur+" ("+a.band+" ГГц) сейчас загрузка "+a.load+"%, но у соседних сетей каналы меняются сами (авторежим): сейчас тише канал "+a.ch+", а картина скачет от скана к скану. Пересканируйте позже — рекомендация появится, когда эфир устоится.",
   rec_wf_move:a=>"На вашем канале "+a.cur+" ("+a.band+" ГГц) сетей: "+a.nets+", загруженность "+a.load+"% — поставьте роутер на канал "+a.ch+": он заметно свободнее.",
   rec_wf_allbusy:a=>"Все каналы сильно загружены; наименее шумный — канал "+a.ch+" ("+a.band+" ГГц).",
   rec_wf_band5:a=>"Если роутер и устройства поддерживают 5 ГГц — включите её и подключитесь к ней: лучшие каналы 5 ГГц сейчас заметно свободнее, чем на 2.4 (лучший — "+a.ch+").",
@@ -1318,6 +1352,7 @@ en: {
   upd_m_text:"The app will close and reopen updated. The dashboard will lose connection for a few seconds and recover on its own.",
   upd_m_ok:"↻ Restart",
   na_title:"Network analysis",
+  nd_fold_tip:"Collapse or expand the card",
   na_intro:"A ~30-second diagnosis: local network, ISP channel, DNS and latency under load — with recommendations for improving the connection.",
   na_start:"▶ Run diagnosis", na_stop:"■ stop", na_again:"↻ Run again",
   na_btn_running:"⏳ Running…",
@@ -1334,6 +1369,7 @@ en: {
   na_dns_system:"system", na_dns_line:(ms,ok)=>ms+" ms · "+ok,
   na_idle:"idle", na_down:"downloading", na_up:"uploading",
   na_grade:"grade", na_recs:"Recommendations",
+  chat_tools:"tools", seconds_short:"s",
   na_rt_run:"analyzing", na_rt_done:"result",
   na_copy:"copy recommendations", na_copied:"copied",
   na_grade_word:s=>s>=85?"excellent":s>=70?"good":s>=55?"fair":"poor",
@@ -1364,6 +1400,8 @@ en: {
   wf_note:"the taller the bar — the noisier the channel; your channel is outlined. On 2.4 GHz even neighboring channels interfere — there are only three “clean” spots: 1, 6 and 11.",
   rec_wf_empty:"No other Wi-Fi networks around — the air is clean, any channel will do.",
   rec_wf_keep:a=>"Your channel "+a.ch+" ("+a.band+" GHz) is one of the least congested: no need to move the router.",
+  rec_wf_onrec:a=>"You are on the recommended channel "+a.ch+" ("+a.band+" GHz), congestion is "+a.load+"% now — all good, we keep watching the air.",
+  rec_wf_churn:a=>"Your channel "+a.cur+" ("+a.band+" GHz) shows "+a.load+"% congestion now, but neighboring networks change channels on their own (auto mode): channel "+a.ch+" is quietest at the moment, yet the picture jumps between scans. Rescan later — the recommendation will appear once the air settles.",
   rec_wf_move:a=>"Your channel "+a.cur+" ("+a.band+" GHz) has "+a.nets+" networks on it, congestion "+a.load+"% — set the router to channel "+a.ch+": it is noticeably freer.",
   rec_wf_allbusy:a=>"Every channel is heavily loaded; the least noisy one is channel "+a.ch+" ("+a.band+" GHz).",
   rec_wf_band5:a=>"If the router and your devices support 5 GHz — enable it and connect to it: the best 5 GHz channels are now noticeably freer than 2.4 (best: "+a.ch+").",
@@ -2485,11 +2523,34 @@ function renderChat(msgs){
   const log = $("chatLog");
   const isNew = msgs.length !== chatLen;
   chatLen = msgs.length;
-  log.innerHTML = msgs.length ? msgs.map(m =>
-    '<div class="bubble ' + (m.role === "user" ? "user" : "bot") + '">' + esc(m.content) + '</div>'
-  ).join("") : '<div class="bubble bot">'+esc(t("greeting"))+'</div>';
+  log.innerHTML = msgs.length ? msgs.map(m => {
+    const cls = m.role === "user" ? "user" : "bot";
+    let h = '<div class="bubble ' + cls + '">' + esc(m.content) + '</div>';
+    // след инструментов: что вызвал агент и что реально вернулось
+    if (m.role !== "user" && m.tools && m.tools.length){
+      const short = m.tools.every(x => x.obs.length <= 140) && m.tools.length <= 2;
+      h += '<div class="chat-tools' + (short ? " open" : "") + '">' +
+        '<div class="chat-tools-head"><span class="ct-chev">' + AS_CHEV + '</span>⚙ ' +
+        esc(t("chat_tools")) + ' · ' + m.tools.length + '</div>' +
+        '<div class="chat-tools-body">' +
+        m.tools.map(x =>
+          '<div class="chat-tools-row">' +
+          '<div class="chat-tools-name">' + esc(x.name) +
+          ' <span class="chat-tools-dur">' + (x.durMs >= 1000 ? (x.durMs / 1000).toFixed(1) + " " + t("seconds_short") : "") + '</span></div>' +
+          '<div class="chat-tools-obs">' + esc(x.obs) + '</div>' +
+          '</div>').join("") +
+        '</div></div>';
+    }
+    return h;
+  }).join("") : '<div class="bubble bot">'+esc(t("greeting"))+'</div>';
   if (isNew) chatToNew();
 }
+// делегирование: клик по заголовку сворачивает/разворачивает блок инструментов
+// (renderChat пересобирает innerHTML — вешаем один раз на контейнер)
+$("chatLog").addEventListener("click", e => {
+  const head = e.target.closest(".chat-tools-head");
+  if (head) head.parentElement.classList.toggle("open");
+});
 
 async function loadAgent(){
   try{
@@ -2665,10 +2726,46 @@ $("archOverwrite").addEventListener("click", () => applyArch("overwrite"));
 $("archSkip").addEventListener("click", () => applyArch("skip"));
 $("archCancel").addEventListener("click", () => archOverlayHide());
 
+/* ── сворачивание карточек диагностики ─────────────────────────────
+   Клик по шапке (или Enter/пробел) сворачивает карточку до шапки с
+   титулом и статусом. Состояние живёт в localStorage; при старте новой
+   диагностики карточка сама разворачивается, чтобы ход был виден.
+   Шеврон — тот же, что у «Хода запроса» (.as-chev). */
+function bindFold(cardId, storageKey){
+  const card = $(cardId), head = card.querySelector(".nd-head");
+  const chev = document.createElement("span");
+  chev.className = "nd-chev";
+  chev.innerHTML = AS_CHEV;
+  head.appendChild(chev);
+  const apply = open => {
+    card.classList.toggle("folded", !open);
+    head.classList.toggle("open", open);
+    head.setAttribute("aria-expanded", String(open));
+  };
+  let open;
+  try{ open = localStorage.getItem(storageKey) !== "0"; }catch(e){ open = true; }
+  apply(open);
+  const toggle = () => {
+    open = !open;
+    try{ localStorage.setItem(storageKey, open ? "1" : "0"); }catch(e){}
+    apply(open);
+  };
+  head.addEventListener("click", toggle);
+  head.addEventListener("keydown", e => {
+    if (e.key === "Enter" || e.key === " "){ e.preventDefault(); toggle(); }
+  });
+  return {
+    // развернуть без борьбы: если пользователь свернул сам — не трогаем
+    expand(){ if (!open){ open = true; try{ localStorage.setItem(storageKey,"1"); }catch(e){} apply(open); } },
+  };
+}
+const ndFold = bindFold("ndCard", "stt_nd_open");
+const wfFold = bindFold("wifiCard", "stt_wf_open");
+
 /* ── анализ сети ───────────────────────────────────────────────────
    Отдельный опрос /api/netdiag (500 мс, только пока идёт диагностика);
    язык рекомендаций — на клиенте, поэтому RU/EN переключаются на лету. */
-let ndSt = null, ndPoll = null;
+let ndSt = null, ndPoll = null, ndWasRunning = false;
 const ND_PHASES = ["env","ping","dns","bloat","rules"];
 
 async function loadND(){
@@ -2732,6 +2829,10 @@ function renderND(){
   if (!ndSt) return;
   const s = ndSt;
   const running = s.state === "running";
+  // новый запуск — карточка раскрывается сама (свернутая пользователем
+  // во время хода диагностики не борется с ним)
+  if (running && !ndWasRunning) ndFold.expand();
+  ndWasRunning = running;
   const hasData = !!(s.env || (s.ping && s.ping.length) ||
     (s.dns && s.dns.length) || s.bloat || (s.recs && s.recs.length));
 
@@ -2934,6 +3035,7 @@ async function ndCopy(){
 }
 
 $("ndStartBtn").addEventListener("click", async () => {
+  ndFold.expand(); // запускают — показывают ход
   $("ndStartBtn").disabled = true;
   try{
     const r = await fetch("/api/netdiag/start", {method:"POST"});
@@ -2955,7 +3057,7 @@ $("ndStopBtn").addEventListener("click", async () => {
    Отдельный опрос /api/wifi (500 мс, только пока идёт скан); тексты
    рекомендаций — на клиенте, RU/EN переключаются на лету. Во время
    скана показывается результат предыдущего. */
-let wfSt = null, wfPoll = null;
+let wfSt = null, wfPoll = null, wfWasRunning = false;
 
 async function loadWF(){
   try{
@@ -2971,6 +3073,8 @@ function renderWF(){
   if (!wfSt) return;
   const s = wfSt;
   const running = s.state === "running";
+  if (running && !wfWasRunning) wfFold.expand();
+  wfWasRunning = running;
   const hasData = !!(s.bands && s.bands.length) || !!(s.cur && s.cur.connected);
 
   setShown($("wfIdle"), !running && !hasData && s.state !== "error");
@@ -3127,6 +3231,7 @@ async function wfCopy(){
 }
 
 $("wfScanBtn").addEventListener("click", async () => {
+  wfFold.expand(); // запускают — показывают ход
   $("wfScanBtn").disabled = true;
   try{
     const r = await fetch("/api/wifi/scan", {method:"POST"});
