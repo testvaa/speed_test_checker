@@ -125,6 +125,18 @@ type WifiScan struct {
 	nets    []wifiBss
 	bands   []wifiBandOut
 	recs    []ndRec
+	recMem  wfRecMem // память рекомендаций: гистерезис против «переключайся туда-сюда»
+}
+
+// wfRecMem — память рекомендаций между сканами. Без неё лучший канал
+// скачет от шума RSSI, и пользователь получает бесконечное «переключитесь
+// на канал N» при каждом скане.
+type wfRecMem struct {
+	recCh    int            // канал последней рекомендации wf_move (0 — не было)
+	recBand  string
+	prevBest int            // лучший канал прошлого скана (устойчивость победителя)
+	havePrev bool
+	prevNets map[string]int // BSSID → канал прошлого скана (детект авторежима соседей)
 }
 
 // NewWifiScan создаёт сканер в состоянии idle.
@@ -232,9 +244,9 @@ func (w *WifiScan) run() {
 	w.cur, w.nets = cur, nets
 	w.mu.Unlock()
 
-	bands, recs := analyzeWifi(cur, nets)
+	bands, recs, mem := analyzeWifi(cur, nets, &w.recMem)
 	w.mu.Lock()
-	w.bands, w.recs = bands, recs
+	w.bands, w.recs, w.recMem = bands, recs, mem
 	w.mu.Unlock()
 	w.finish(wsDone, "")
 }
@@ -355,19 +367,21 @@ func wsBestOf(band string, cands []int, nets []wifiBss) (ch int, load float64, c
 
 // analyzeWifi — карта каналов по полосам и рекомендации (коды rec_wf_*,
 // текст рендерит фронтенд — язык меняется без перезапуска скана).
-func analyzeWifi(cur *wifiCur, nets []wifiBss) ([]wifiBandOut, []ndRec) {
+// mem — память между сканами (nil в тестах): гистерезис и детект авторежима.
+func analyzeWifi(cur *wifiCur, nets []wifiBss, mem *wfRecMem) ([]wifiBandOut, []ndRec, wfRecMem) {
 	bands := wsBandsMap(nets)
 	var recs []ndRec
+	var next wfRecMem
 	switch {
 	case len(nets) == 0:
 		recs = append(recs, ndRec{Code: "wf_empty", Sev: 1})
 	case cur != nil && cur.Connected && (cur.Band == "2.4" || cur.Band == "5"):
-		recs = append(recs, wsRecForCurrent(cur, nets, bands)...)
+		recs, next = wsRecForCurrent(cur, nets, bands, mem)
 	default:
 		// не подключены по Wi-Fi — просто лучшие каналы каждой полосы
 		recs = append(recs, wsBestRecs(bands, nets)...)
 	}
-	return bands, recs
+	return bands, recs, next
 }
 
 // wsBandRow — блок полосы из карты (не найдена — nil).
@@ -409,10 +423,21 @@ func wsBandsMap(nets []wifiBss) []wifiBandOut {
 	return out
 }
 
-// wsRecForCurrent — рекомендация для подключённой сети: остаться или
-// уйти на другой канал (+ подсказка про 5 ГГц, если та заметно тише).
-func wsRecForCurrent(cur *wifiCur, nets []wifiBss, bands []wifiBandOut) []ndRec {
+// Пороги переезда: канал должен реально просесть (≥60%), а кандидат —
+// быть тише с запасом 20 пунктов карты и стабильно выигрывать между
+// сканами. Так «переключись на канал» звучит только когда это имеет смысл,
+// а не при каждом дыхании эфира.
+const (
+	wfMoveCurMin = 60
+	wfMoveGap    = 20
+)
+
+// wsRecForCurrent — рекомендация для подключённой сети с памятью:
+// остаться / переехать / признать переезд / честно сказать про авторежим
+// соседей (+ подсказка про 5 ГГц, если та заметно тише).
+func wsRecForCurrent(cur *wifiCur, nets []wifiBss, bands []wifiBandOut, mem *wfRecMem) ([]ndRec, wfRecMem) {
 	var recs []ndRec
+
 	cands := wsCandidates24
 	if cur.Band == "5" {
 		cands = wsCandidates5
@@ -420,17 +445,88 @@ func wsRecForCurrent(cur *wifiCur, nets []wifiBss, bands []wifiBandOut) []ndRec 
 	bestCh, bestLoad, _ := wsBestOf(cur.Band, cands, nets)
 	curLoad, curNets := wsLoadAt(cur.Band, cur.Channel, nets)
 	curPct := wsLoadPct(curLoad)
+	bestPct := wsLoadPct(bestLoad)
 
-	if wsLoadPct(bestLoad)+10 < curPct {
-		sev := 2
-		if curPct >= 50 {
-			sev = 3
+	// память прошлого скана (до обновления)
+	var prevBestCh int
+	prevBestOK, churny := false, false
+	var prevNets map[string]int
+	if mem != nil {
+		prevBestCh, prevBestOK, prevNets = mem.prevBest, mem.havePrev, mem.prevNets
+	}
+
+	// детект «соседи в авторежиме»: знакомые сети сменили канал с прошлого
+	// скана — карта эфира меняется сама, и «тихий канал» ненадёжен
+	if len(prevNets) > 0 {
+		seen, hops := 0, 0
+		for _, n := range nets {
+			if prevCh, ok := prevNets[n.BSSID]; ok {
+				seen++
+				if prevCh != n.Channel {
+					hops++
+				}
+			}
 		}
-		recs = append(recs, ndRec{Code: "wf_move", Sev: sev, Args: map[string]any{
+		churny = seen >= 3 && hops >= 2
+	}
+
+	// память этого скана
+	next := wfRecMem{prevBest: bestCh, havePrev: true,
+		prevNets: map[string]int{}, recCh: 0, recBand: ""}
+	if mem != nil {
+		next.recCh, next.recBand = mem.recCh, mem.recBand
+	}
+	for _, n := range nets {
+		if n.BSSID != "" {
+			next.prevNets[n.BSSID] = n.Channel
+		}
+	}
+
+	// переезд оправдан: наш канал плохой, кандидат заметно тише и победа
+	// кандидата устойчива (та же в прошлый раз, или это первый скан)
+	justMoved := next.recCh != 0 && next.recCh == cur.Channel && next.recBand == cur.Band
+	wantMove := curPct >= wfMoveCurMin && bestPct+wfMoveGap < curPct
+	stable := !prevBestOK || prevBestCh == bestCh
+
+	moveRec := func(sev int) ndRec {
+		return ndRec{Code: "wf_move", Sev: sev, Args: map[string]any{
 			"ch": float64(bestCh), "band": cur.Band, "cur": float64(cur.Channel),
 			"nets": float64(curNets), "load": float64(curPct),
+		}}
+	}
+	churnRec := func() ndRec {
+		return ndRec{Code: "wf_churn", Sev: 1, Args: map[string]any{
+			"ch": float64(bestCh), "cur": float64(cur.Channel),
+			"band": cur.Band, "load": float64(curPct),
+		}}
+	}
+
+	switch {
+	case justMoved && wantMove && bestCh != cur.Channel && stable && !churny:
+		// рекомендованный канал сам просел — теперь ок и сменить его
+		sev := 2
+		if curPct >= 80 {
+			sev = 3
+		}
+		recs = append(recs, moveRec(sev))
+		next.recCh, next.recBand = bestCh, cur.Band
+	case justMoved:
+		// пользователь выполнил рекомендацию — признаём, не дёргаем
+		recs = append(recs, ndRec{Code: "wf_onrec", Sev: 1, Args: map[string]any{
+			"ch": float64(cur.Channel), "band": cur.Band, "load": float64(curPct),
 		}})
-	} else {
+	case wantMove && churny, wantMove && prevBestOK && prevBestCh != bestCh:
+		// канал плохой, но эфир «живой»: авторежим соседей или победитель
+		// скачет — честно объясняем вместо бесконечных переездов
+		recs = append(recs, churnRec())
+	case wantMove:
+		sev := 2
+		if curPct >= 80 {
+			sev = 3
+		}
+		recs = append(recs, moveRec(sev))
+		next.recCh, next.recBand = bestCh, cur.Band
+	default:
 		recs = append(recs, ndRec{Code: "wf_keep", Sev: 1, Args: map[string]any{
 			"ch": float64(cur.Channel), "band": cur.Band,
 		}})
@@ -445,7 +541,7 @@ func wsRecForCurrent(cur *wifiCur, nets []wifiBss, bands []wifiBandOut) []ndRec 
 			}})
 		}
 	}
-	return recs
+	return recs, next
 }
 
 // wsBestRecs — не подключены по Wi-Fi: лучший канал каждой полосы,
