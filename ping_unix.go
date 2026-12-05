@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -18,7 +19,36 @@ import (
 
 var pingRTTRe = regexp.MustCompile(`time[=<]\s*([\d.]+)\s*ms`)
 
-func pingOnce(host string, timeout time.Duration) (int, error) {
+// resolveIPv4 — адрес хоста в виде 4 байт (для nettools): LiteralIP берём
+// как есть, имя — через первый IPv4 из net.LookupIP.
+func resolveIPv4(host string) ([4]byte, error) {
+	var zero [4]byte
+	ip := net.ParseIP(host)
+	if ip == nil {
+		addrs, err := net.LookupIP(host)
+		if err != nil {
+			return zero, fmt.Errorf(T("ping_resolve_err"), host, err)
+		}
+		for _, a := range addrs {
+			if v4 := a.To4(); v4 != nil {
+				ip = v4
+				break
+			}
+		}
+		if ip == nil {
+			return zero, fmt.Errorf(T("ping_no_ipv4"), host)
+		}
+	}
+	b4 := ip.To4()
+	if b4 == nil {
+		return zero, fmt.Errorf(T("ping_need_ipv4"), host)
+	}
+	var out [4]byte
+	copy(out[:], b4)
+	return out, nil
+}
+
+func pingOnce(host string, timeout time.Duration) (float64, error) {
 	secs := int(timeout.Seconds())
 	if secs < 1 {
 		secs = 1
@@ -54,5 +84,5 @@ func pingOnce(host string, timeout time.Duration) (int, error) {
 	if err != nil {
 		return -1, fmt.Errorf("%s", T("ping_no_reply"))
 	}
-	return int(f + 0.5), nil
+	return f, nil
 }

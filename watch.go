@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,7 +26,7 @@ type WatchJob struct {
 	Total       int       `json:"total"`
 	Fails       int       `json:"fails"`
 	FailStreak  int       `json:"failStreak"`
-	LastMs      int       `json:"lastMs"` // -1 — ответа нет
+	LastMs      float64   `json:"lastMs"` // -1 — ответа нет
 	LastAt      time.Time `json:"lastAt"`
 }
 
@@ -121,7 +122,8 @@ func (w *WatchMon) PingHost(host string, count int) (string, error) {
 	if count <= 0 || count > 10 {
 		count = 4
 	}
-	ok, fail, sum, min, max := 0, 0, 0, 1<<30, 0
+	ok, fail := 0, 0
+	sum, min, max := 0.0, 1e12, 0.0
 	var lastErr string
 	for i := 0; i < count; i++ {
 		ms, err := pingOnce(host, 3*time.Second)
@@ -144,11 +146,24 @@ func (w *WatchMon) PingHost(host string, count int) (string, error) {
 			host, fail, count, suffixErr(lastErr)), nil
 	}
 	out := fmt.Sprintf(T("ping_summary_ok"),
-		host, ok, count, sum/ok, min, max)
+		host, ok, count, fmtMs(sum/float64(ok)), fmtMs(min), fmtMs(max))
 	if fail > 0 {
 		out += fmt.Sprintf(T("ping_summary_lost"), fail)
 	}
 	return out, nil
+}
+
+// fmtMs — мс без фейковых нулей: sub-миллисекундные отклики (VPN/TUN
+// или соседний шлюз) пишутся как «‹1», остальное — до 10 с одним знаком.
+func fmtMs(v float64) string {
+	switch {
+	case v < 1:
+		return "‹1"
+	case v < 10:
+		return strconv.FormatFloat(v, 'f', 1, 64)
+	default:
+		return strconv.Itoa(int(v + 0.5))
+	}
 }
 
 func suffixErr(s string) string {

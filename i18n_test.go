@@ -76,13 +76,13 @@ func TestAgentRegexesBothLanguages(t *testing.T) {
 	}
 }
 
-// TestAgentToolsForLang — в каждом языке все 12 инструментов с описаниями.
+// TestAgentToolsForLang — в каждом языке все 16 инструментов с описаниями.
 func TestAgentToolsForLang(t *testing.T) {
 	names := regexp.MustCompile(`^[a-z_]+$`)
 	for _, lang := range []string{LangRu, LangEn} {
 		tools := agentToolsFor(lang)
-		if len(tools) != 12 {
-			t.Errorf("%s: инструментов %d, хочу 12", lang, len(tools))
+		if len(tools) != 16 {
+			t.Errorf("%s: инструментов %d, хочу 16", lang, len(tools))
 		}
 		for _, tool := range tools {
 			fn := tool["function"].(map[string]any)

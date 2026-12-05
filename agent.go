@@ -34,10 +34,21 @@ type agentStatus struct {
 	Step   int     `json:"step"`            // шаг инициализации: 0 сервер · 1 модель · 2 запуск
 }
 
+// chatToolRec — запись о выполненном инструменте для истории чата:
+// имя, полное наблюдение (сырой результат) и длительность. Хранится
+// вместе с ответом агента, чтобы пользователь всегда видел, откуда
+// взялись данные.
+type chatToolRec struct {
+	Name  string `json:"name"`
+	Obs   string `json:"obs"`
+	DurMs int64  `json:"durMs"`
+}
+
 // chatMsg — сообщение диалога с агентом.
 type chatMsg struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string        `json:"role"`
+	Content string        `json:"content"`
+	Tools   []chatToolRec `json:"tools,omitempty"`
 }
 
 // Agent — «ИИ-агент сети»: по кнопке «Инициализировать» запускает локальный
@@ -602,7 +613,8 @@ func (a *Agent) Stop() {
 }
 
 // AgentActions — «права» агента: применяемые им действия (всё локальное,
-// никакой системы: замер и настройки самого приложения).
+// никакой системы: замер и настройки самого приложения) плюс классические
+// сетевые утилиты (nettools.go: tracert, nslookup, порт, кто потребляет).
 type AgentActions struct {
 	RunCheck      func()
 	SetInterval   func(minutes int) int
@@ -616,6 +628,10 @@ type AgentActions struct {
 	WatchHost     func(host string, minutes int) (string, error)
 	UnwatchHost   func(host string) (string, error)
 	UnwatchAll    func() (string, error)
+	TracertHost   func(host string) (string, error)
+	NslookupHost  func(host string) (string, error)
+	CheckPort     func(host string, port int) (string, error)
+	NetUsers      func() (string, error)
 }
 
 // SetActions подключает «права» (вызывается один раз при старте).
@@ -724,7 +740,30 @@ func agentToolsFor(lang string) []map[string]any {
 				"required": []string{"host"}}}},
 		{"type": "function", "function": map[string]any{
 			"name":        "unwatch_all",
-			"description": tr("Остановить сразу ВСЕ наблюдения за хостами (для «останови все наблюдения»)", "Stop ALL host watches at once (for “stop all watches”)"),
+			"description": tr("Остановить сразу ВСЕ наблюдения за хостами (для «останови все наблюдения»)", "Stop ALL host watches at once (for \u201cstop all watches\u201d)"),
+			"parameters":  map[string]any{"type": "object", "properties": map[string]any{}}}},
+		{"type": "function", "function": map[string]any{
+			"name":        "tracert_host",
+			"description": tr("Трассировка маршрута до хоста: узлы и задержки", "Trace the route to a host: hops and delays"),
+			"parameters": map[string]any{"type": "object", "properties": map[string]any{
+				"host": map[string]any{"type": "string", "description": tr("имя хоста или IP", "hostname or IP")}},
+				"required": []string{"host"}}}},
+		{"type": "function", "function": map[string]any{
+			"name":        "nslookup_host",
+			"description": tr("DNS: IP-адреса имени или PTR для IP", "DNS: IPs for a name, or PTR for an IP"),
+			"parameters": map[string]any{"type": "object", "properties": map[string]any{
+				"host": map[string]any{"type": "string", "description": tr("имя хоста или IP", "hostname or IP")}},
+				"required": []string{"host"}}}},
+		{"type": "function", "function": map[string]any{
+			"name":        "check_port",
+			"description": tr("Открыт ли TCP-порт на хосте", "Is a TCP port open on a host"),
+			"parameters": map[string]any{"type": "object", "properties": map[string]any{
+				"host": map[string]any{"type": "string", "description": tr("имя хоста или IP", "hostname or IP")},
+				"port": map[string]any{"type": "integer", "description": tr("номер порта 1–65535", "port number 1–65535")}},
+				"required": []string{"host", "port"}}}},
+		{"type": "function", "function": map[string]any{
+			"name":        "net_users",
+			"description": tr("Кто сейчас потребляет интернет: процессы и хосты", "Who is using the internet now: processes and hosts"),
 			"parameters":  map[string]any{"type": "object", "properties": map[string]any{}}}},
 	}
 }
@@ -732,47 +771,45 @@ func agentToolsFor(lang string) []map[string]any {
 // agentSystemPrompt — системный промпт на языке интерфейса: роль, стиль
 // и фразовая карта инструментов (маленькая модель следует ей буквально,
 // поэтому язык промпта и язык пользователя должны совпадать).
+// Промпт намеренно компактный: длинная версия ломает маленькие модели
+// (Qwen3.5-0.8B и LFM2.5-350M молчали или выдумывали, компактная дала
+// Bonsai 95% в тестах и подняла LFM3 с 1/7 до 4/7). Последнее предложение —
+// анти-выдумывание пинга/замера: без него модель «выполняет» пинг текстом.
 func agentSystemPrompt(lang string) string {
 	if lang == LangEn {
-		return "You are the built-in network monitoring AI agent of the SpeedTestTray app. " +
-			"Answer in English, briefly (2–6 sentences), friendly and to the point, no Markdown headings. " +
-			"The only source of facts is the numeric measurement digest given to you in a separate message. " +
-			"Inventing numbers, comparisons or conclusions not present in the digest is strictly forbidden; " +
-			"if data is missing — say so directly. For informational questions (“when is the best time…”, " +
-			"“which location is faster…”) answer strictly from the digest; if it lacks the needed data, " +
-			"say honestly that there are not enough measurements yet and advise measuring regularly — " +
-			"enable auto-checks for at least an hour, e.g. every 15–30 minutes — after that you can " +
-			"answer more precisely. Do not mention tools, the digest, or app internals — speak simply " +
-			"about the measurement data. Never write internal reasoning — " +
-			"only the final answer. Actions are performed ONLY with tools, phrase map: " +
-			"“speed test / check now” → run_check; “ping <host>” → ping_host; " +
-			"“watch / monitor / keep an eye on <host> [every N minutes]” → watch_host; " +
-			"“stop / cancel watching [<host> / all watches]” → unwatch_host or unwatch_all; " +
+		return "You are the AI agent of the SpeedTestTray app (internet monitoring). " +
+			"Answer in English, briefly (1–3 sentences), friendly. " +
+			"Facts — only from the digest in the next message; inventing numbers is forbidden; " +
+			"if data is missing — say so. " +
+			"Actions — ONLY via tools: “run a speed test / check now” → run_check; " +
+			"“ping <host>” → ping_host; " +
+			"“watch <host> [every N min]” → watch_host; " +
+			"“stop watching [<host>/all]” → unwatch_host/unwatch_all; " +
 			"“save the archive” → export_archive; “load archive <path>” → import_archive; " +
-			"“set the interval to N minutes” → set_interval; “test size” → set_download_mb / set_upload_mb; " +
-			"“bad/good limits” → set_limits; “chart refresh rate” → set_net_rate. " +
-			"For such requests call the tool and restate its result; " +
-			"without calling a tool never write the words “done”, “started”, “stopped”."
+			"“set interval to N min” → set_interval; “test size” → set_download_mb/set_upload_mb; " +
+			"“bad/good limits” → set_limits; “chart refresh rate” → set_net_rate; " +
+			"“traceroute <host>” → tracert_host; “what IP of <host>” → nslookup_host; " +
+			"“check port <port> on <host>” → check_port; “who is using the internet [now]” → net_users. " +
+			"After a tool call, restate its result; never write “done/started/stopped” without a call. " +
+			"NEVER ping, trace or measure yourself and never invent their results — " +
+			"only via ping_host/tracert_host/run_check; " +
+			"no tool call — no answer about ping, the route or speed."
 	}
-		return "Ты — встроенный ИИ-агент мониторинга сети в приложении SpeedTestTray. " +
-			"Отвечай на русском, кратко (2–6 предложений), дружелюбно и по делу, без Markdown-заголовков. " +
-			"Единственный источник фактов — числовая сводка замеров, данная тебе отдельным сообщением. " +
-			"Строго запрещено придумывать числа, сравнения и выводы, которых нет в сводке; " +
-			"если данных не хватает — прямо скажи об этом. Информационные вопросы («когда лучше…», " +
-			"«какая локация быстрее…») отвечай строго по сводке; если нужных данных в ней нет — " +
-			"честно скажи, что измерений пока мало, и посоветуй измерять регулярно: включить " +
-			"автопроверку хотя бы на час, например каждые 15–30 минут, — тогда можно будет " +
-			"ответить точнее. Не упоминай инструменты, сводку и внутреннее устройство — " +
-			"говори просто о данных измерений. Никогда не пиши внутренние рассуждения — " +
-			"только готовый ответ. Действия выполняются ТОЛЬКО инструментами, карта фраз: " +
-			"«замер скорости / проверь сейчас» → run_check; «пингуй <хост>» → ping_host; " +
-			"«следи / наблюдай / поставь на контроль / поставь задачу за <хост> [каждые N минут]» → watch_host; " +
-			"«останови / отмени / перестань следить [за <хост> / все наблюдения]» → unwatch_host или unwatch_all; " +
+		return "Ты — ИИ-агент SpeedTestTray (мониторинг интернета). " +
+			"Отвечай по-русски кратко (1–3 предложения), дружелюбно. " +
+			"Факты — только из сводки в следующем сообщении; придумывать числа запрещено; " +
+			"нет данных — так и скажи. " +
+			"Действия — ТОЛЬКО инструментами: " +
+			"«замер/проверь сейчас» → run_check; «пингуй <хост>» → ping_host; " +
+			"«следи / наблюдай / на контроль за <хост> [N мин]» → watch_host; «останови слежку [<хост>/все]» → unwatch_host/unwatch_all; " +
 			"«сохрани архив» → export_archive; «загрузи архив <путь>» → import_archive; " +
-			"«поставь период N минут» → set_interval; «объём теста» → set_download_mb / set_upload_mb; " +
-			"«границы плохо/хорошо» → set_limits; «частота обновления графика» → set_net_rate. " +
-			"Для таких просьб вызывай инструмент и пересказывай его результат; " +
-			"без вызова инструмента слов «готово», «запущено», «остановлено» не пиши."
+			"«период N мин» → set_interval; «объём теста» → set_download_mb/set_upload_mb; " +
+			"«границы плохо/хорошо» → set_limits; «частота графика» → set_net_rate; " +
+			"«трассировка <хост>» → tracert_host; «какой IP у <хост>» → nslookup_host; " +
+			"«проверь порт <порт> на <хост>» → check_port; «кто потребляет интернет [сейчас]» → net_users. " +
+			"Вызвал инструмент — перескажи его результат по делу; без вызова не пиши «готово/запущено/остановлено». " +
+			"Пинг, трассировку и замер НИКОГДА не выполняй сам и не придумывай их результаты — " +
+			"только через ping_host/tracert_host/run_check; нет вызова инструмента — нет ответа о пинге, пути или скорости."
 }
 
 // Chat отправляет вопрос модели, вернув обновлённую историю диалога.
@@ -822,6 +859,7 @@ func (a *Agent) Chat(question string) ([]chatMsg, error) {
 	// цикл: ответ или инструмент (нативный tool_calls); до 6 ходов
 	var final string
 	toolUsed := false
+	var toolRecs []chatToolRec // след инструментов для истории чата
 
 	for iter := 0; iter < 6; iter++ {
 		step := T("st_answer")
@@ -877,7 +915,12 @@ func (a *Agent) Chat(question string) ([]chatMsg, error) {
 		for _, tc := range msg.ToolCalls {
 			toolName := toolTitle(tc.Function.Name)
 			a.setStage(T("st_tool", toolName), "active", "")
+			started := time.Now()
 			obs := a.execAction(tc.Function.Name, parseArgs(tc.Function.Arguments))
+			toolRecs = append(toolRecs, chatToolRec{
+				Name: toolName, Obs: obs,
+				DurMs: time.Since(started).Milliseconds(),
+			})
 			a.setStage(T("st_tool", toolName), "done", obs)
 			wire = append(wire, agentToolMsg{
 				"role": "tool", "tool_call_id": tc.ID, "content": obs,
@@ -892,7 +935,7 @@ func (a *Agent) Chat(question string) ([]chatMsg, error) {
 	a.mu.Lock()
 	a.msgs = append(a.msgs,
 		chatMsg{Role: "user", Content: question},
-		chatMsg{Role: "assistant", Content: final},
+		chatMsg{Role: "assistant", Content: final, Tools: toolRecs},
 	)
 	if n := len(a.msgs); n > 40 {
 		a.msgs = a.msgs[n-40:]
@@ -907,7 +950,7 @@ func (a *Agent) Chat(question string) ([]chatMsg, error) {
 // что нужен вызов инструмента (ground truth — слова пользователя, а не
 // пересказ маленькой модели). Матчит русский и английский императив —
 // язык промпта может смениться, привычки пользователя — нет.
-var actionIntent = regexp.MustCompile(`(?i)^((давай\s+)?(пингуй|следи|наблюдай|останови|отмени|отменить|перестань|сделай|поставь|измени|смени|сохрани|загрузи|экспортируй|запусти)|((let'?s\s+)?(run|check|measure|ping|watch|monitor|stop|cancel|save|import|export|set|change|start)\b))`)
+var actionIntent = regexp.MustCompile(`(?i)^((давай\s+)?(пингуй|следи|наблюдай|останови|отмени|отменить|перестань|сделай|проверь|поставь|измени|смени|сохрани|загрузи|экспортируй|запусти|покажи)|кто\s+потребля|((let'?s\s+)?(run|check|measure|ping|trace|tracert|watch|monitor|stop|cancel|save|import|export|set|change|start)\b)|who\s+('|’)?s?\s*(is\s+)?using)`)
 
 // actionWords — словесные подтверждения действия в ответе модели; если
 // финальный ответ содержит их, а инструмент за запрос ни разу не вызван,
@@ -1163,6 +1206,60 @@ func (a *Agent) execAction(name string, args map[string]any) string {
 			return T("obs_refused") + err.Error()
 		}
 		return out
+	case "tracert_host":
+		if act.TracertHost == nil {
+			return T("obs_unavailable")
+		}
+		host, _ := args["host"].(string)
+		if strings.TrimSpace(host) == "" {
+			return T("obs_need_host")
+		}
+		a.setStage(T("st_tool", toolTitle("tracert_host")), "active", host)
+		out, err := act.TracertHost(host)
+		if err != nil {
+			return T("obs_refused") + err.Error()
+		}
+		return out
+	case "nslookup_host":
+		if act.NslookupHost == nil {
+			return T("obs_unavailable")
+		}
+		host, _ := args["host"].(string)
+		if strings.TrimSpace(host) == "" {
+			return T("obs_need_host")
+		}
+		a.setStage(T("st_tool", toolTitle("nslookup_host")), "active", host)
+		out, err := act.NslookupHost(host)
+		if err != nil {
+			return T("obs_refused") + err.Error()
+		}
+		return out
+	case "check_port":
+		if act.CheckPort == nil {
+			return T("obs_unavailable")
+		}
+		host, _ := args["host"].(string)
+		if strings.TrimSpace(host) == "" {
+			return T("obs_need_host")
+		}
+		port := int(num(args["port"]))
+		a.setStage(T("st_tool", toolTitle("check_port")), "active",
+			host+":"+strconv.Itoa(port))
+		out, err := act.CheckPort(host, port)
+		if err != nil {
+			return T("obs_refused") + err.Error()
+		}
+		return out
+	case "net_users":
+		if act.NetUsers == nil {
+			return T("obs_unavailable")
+		}
+		a.setStage(T("st_tool", toolTitle("net_users")), "active", "")
+		out, err := act.NetUsers()
+		if err != nil {
+			return T("obs_refused") + err.Error()
+		}
+		return out
 	}
 	return T("obs_unknown", name)
 }
@@ -1272,6 +1369,14 @@ func toolTitle(name string) string {
 		return T("tt_unwatch")
 	case "unwatch_all":
 		return T("tt_unwatch_all")
+	case "tracert_host":
+		return T("tt_tracert")
+	case "nslookup_host":
+		return T("tt_nslookup")
+	case "check_port":
+		return T("tt_check_port")
+	case "net_users":
+		return T("tt_net_users")
 	}
 	return name
 }

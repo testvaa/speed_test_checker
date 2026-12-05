@@ -284,7 +284,7 @@ func TestAnalyzeWifiMove(t *testing.T) {
 		nets = append(nets, wifiBss{SSID: mac, Channel: 6, SignalPct: 90, Band: "2.4"})
 	}
 	cur := &wifiCur{Connected: true, SSID: "me", Channel: 6, Band: "2.4", SignalPct: 70}
-	_, recs := analyzeWifi(cur, nets)
+	_, recs, _ := analyzeWifi(cur, nets, nil)
 	r, ok := hasRec(recs, "wf_move")
 	if !ok {
 		t.Fatalf("analyzeWifi(занятый канал) recs = %v, хочу wf_move", recCodes(recs))
@@ -301,7 +301,7 @@ func TestAnalyzeWifiKeep(t *testing.T) {
 	// вокруг чисто, текущий канал свободен → остаться
 	nets := []wifiBss{{SSID: "a", Channel: 1, SignalPct: 90, Band: "2.4"}}
 	cur := &wifiCur{Connected: true, SSID: "me", Channel: 11, Band: "2.4", SignalPct: 80}
-	_, recs := analyzeWifi(cur, nets)
+	_, recs, _ := analyzeWifi(cur, nets, nil)
 	r, ok := hasRec(recs, "wf_keep")
 	if !ok || r.Sev != 1 || r.argI("ch") != 11 {
 		t.Errorf("analyzeWifi(свободный канал) = %v, хочу wf_keep ch=11", recCodes(recs))
@@ -320,7 +320,7 @@ func TestAnalyzeWifiBand5Hint(t *testing.T) {
 		{SSID: "d", Channel: 100, SignalPct: 20, Band: "5"},
 	}
 	cur := &wifiCur{Connected: true, SSID: "me", Channel: 6, Band: "2.4", SignalPct: 70}
-	bands, recs := analyzeWifi(cur, nets)
+	bands, recs, _ := analyzeWifi(cur, nets, nil)
 	if _, ok := hasRec(recs, "wf_band5"); !ok {
 		t.Errorf("хочу подсказку wf_band5, есть %v", recCodes(recs))
 	}
@@ -336,7 +336,7 @@ func TestAnalyzeWifiBand5Hint(t *testing.T) {
 func TestAnalyzeWifiNotConnected(t *testing.T) {
 	// нет подключения — лучшие каналы обеих полос
 	nets := []wifiBss{{SSID: "a", Channel: 6, SignalPct: 90, Band: "2.4"}}
-	_, recs := analyzeWifi(nil, nets)
+	_, recs, _ := analyzeWifi(nil, nets, nil)
 	if len(recs) != 2 || recs[0].Code != "wf_best" || recs[1].Code != "wf_best" {
 		t.Fatalf("analyzeWifi(не подключены) = %v, хочу два wf_best", recCodes(recs))
 	}
@@ -354,14 +354,14 @@ func TestAnalyzeWifiNotConnected(t *testing.T) {
 		busy = append(busy, wifiBss{SSID: "y", Channel: 6, SignalPct: 90, Band: "2.4"})
 		busy = append(busy, wifiBss{SSID: "z", Channel: 11, SignalPct: 90, Band: "2.4"})
 	}
-	_, recs = analyzeWifi(nil, busy)
+	_, recs, _ = analyzeWifi(nil, busy, nil)
 	r, ok := hasRec(recs, "wf_allbusy")
 	if !ok || r.Sev != 2 {
 		t.Fatalf("analyzeWifi(всё занято) = %v, хочу wf_allbusy", recCodes(recs))
 	}
 
 	// эфир пуст → «вокруг никого»
-	_, recs = analyzeWifi(nil, nil)
+	_, recs, _ = analyzeWifi(nil, nil, nil)
 	if len(recs) != 1 || recs[0].Code != "wf_empty" {
 		t.Errorf("analyzeWifi(пусто) = %v, хочу wf_empty", recCodes(recs))
 	}
@@ -372,7 +372,7 @@ func TestAnalyzeWifiBandsShape(t *testing.T) {
 		{SSID: "a", Channel: 6, SignalPct: 60, Band: "2.4"},
 		{SSID: "b", Channel: 100, SignalPct: 40, Band: "5"},
 	}
-	bands, _ := analyzeWifi(nil, nets)
+	bands, _, _ := analyzeWifi(nil, nets, nil)
 	if len(bands) != 2 || bands[0].Band != "2.4" || bands[1].Band != "5" {
 		t.Fatalf("bands = %+v, хочу [2.4 5]", bands)
 	}
@@ -389,4 +389,148 @@ func TestAnalyzeWifiBandsShape(t *testing.T) {
 	if !ch100.DFS || ch100.Nets != 1 {
 		t.Errorf("ch100 = %+v, хочу DFS и 1 сеть", ch100)
 	}
+}
+
+// ── память рекомендаций: гистерезис, признание переезда, авторежим соседей ──
+
+// wfChurnNets — три сильные сети на заданном канале (типичный «занятый» эфир).
+func wfChurnNets(ch int, macPrefix string) []wifiBss {
+	var nets []wifiBss
+	for i := 0; i < 3; i++ {
+		nets = append(nets, wifiBss{
+			SSID: macPrefix + string(rune('a'+i)), BSSID: macPrefix + string(rune('a'+i)),
+			Channel: ch, SignalPct: 90, Band: "2.4",
+		})
+	}
+	return nets
+}
+
+func TestWifiMoveRequiresReallyBadChannel(t *testing.T) {
+	// умеренная загрузка (2 сети на канале, ~47%) при полностью чистом
+	// кандидате: раньше wf_move появлялся при зазоре >10 — теперь нужен
+	// порог 60%, иначе пользователь гоняет роутер по каналам впустую
+	nets := []wifiBss{
+		{SSID: "a", BSSID: "aa", Channel: 6, SignalPct: 70, Band: "2.4"},
+		{SSID: "b", BSSID: "ab", Channel: 6, SignalPct: 70, Band: "2.4"},
+	}
+	cur := &wifiCur{Connected: true, SSID: "me", Channel: 6, Band: "2.4", SignalPct: 70}
+	_, recs, _ := analyzeWifi(cur, nets, nil)
+	if r, ok := hasRec(recs, "wf_move"); ok {
+		t.Errorf("при умеренной загрузке (%d%%) wf_move не нужен, получили %+v", wsLoadPctCur(nets, 6), r)
+	}
+	if _, ok := hasRec(recs, "wf_keep"); !ok {
+		t.Errorf("хочу wf_keep при умеренной загрузке: %v", recCodes(recs))
+	}
+}
+
+func TestWifiMoveStillFiresWhenReallyBad(t *testing.T) {
+	// канал 6 забит тремя сильными сетями → 100%? нет: 3 сети с весом
+	// сигнала (0.9^1.5≈0.85) дают load≈2.56 → 100%; кандидат 1 чист → move
+	nets := wfChurnNets(6, "p1")
+	cur := &wifiCur{Connected: true, SSID: "me", Channel: 6, Band: "2.4", SignalPct: 70}
+	_, recs, mem := analyzeWifi(cur, nets, nil)
+	r, ok := hasRec(recs, "wf_move")
+	if !ok {
+		t.Fatalf("при 100%% на канале хочу wf_move: %v", recCodes(recs))
+	}
+	if r.argI("ch") != 1 {
+		t.Errorf("wf_move ch = %d, хочу 1", r.argI("ch"))
+	}
+	if mem.recCh != 1 || mem.recBand != "2.4" {
+		t.Errorf("память не запомнила рекомендацию: %+v", mem)
+	}
+}
+
+func TestWifiAckAfterMove(t *testing.T) {
+	// скан 1: рекомендация перейти на 1; скан 2: пользователь на канале 1,
+	// нагрузка умеренная → wf_onrec (признание), а не новая команда
+	nets := wfChurnNets(6, "p1")
+	cur := &wifiCur{Connected: true, SSID: "me", Channel: 6, Band: "2.4", SignalPct: 70}
+	_, _, mem := analyzeWifi(cur, nets, nil)
+
+	cur2 := &wifiCur{Connected: true, SSID: "me", Channel: 1, Band: "2.4", SignalPct: 70}
+	_, recs, mem2 := analyzeWifi(cur2, nets, &mem)
+	r, ok := hasRec(recs, "wf_onrec")
+	if !ok {
+		t.Fatalf("после переезда хочу wf_onrec: %v", recCodes(recs))
+	}
+	if r.argI("ch") != 1 {
+		t.Errorf("wf_onrec ch = %d, хочу 1", r.argI("ch"))
+	}
+	if _, ok := hasRec(recs, "wf_move"); ok {
+		t.Errorf("wf_move сразу после переезда не нужен: %v", recCodes(recs))
+	}
+	// память рекомендации сохраняется, пока пользователь на ней
+	if mem2.recCh != 1 {
+		t.Errorf("память потеряла recCh: %+v", mem2)
+	}
+}
+
+func TestWifiMoveAgainWhenRecommendedChannelDegrades(t *testing.T) {
+	// пользователь на рекомендованном канале 1, но тот сам просел:
+	// три сильные сети на 1, канал 6 чист (tie-break по номеру) → снова wf_move
+	nets := wfChurnNets(1, "p2")
+	cur := &wifiCur{Connected: true, SSID: "me", Channel: 1, Band: "2.4", SignalPct: 70}
+	mem := wfRecMem{recCh: 1, recBand: "2.4"}
+	_, recs, mem2 := analyzeWifi(cur, nets, &mem)
+	r, ok := hasRec(recs, "wf_move")
+	if !ok {
+		t.Fatalf("при просадке рекомендованного канала хочу wf_move: %v", recCodes(recs))
+	}
+	if r.argI("ch") != 6 {
+		t.Errorf("wf_move ch = %d, хочу 6", r.argI("ch"))
+	}
+	if mem2.recCh != 6 {
+		t.Errorf("память должна указывать на канал 6: %+v", mem2)
+	}
+}
+
+func TestWifiChurnNeighborsBlockMove(t *testing.T) {
+	// канал 6 забит, кандидат 1 тише, НО две знакомые сети сменили канал
+	// с прошлого скана (авторежим соседей) → wf_churn вместо wf_move
+	prev := wfRecMem{havePrev: true, prevBest: 1, prevNets: map[string]int{
+		"aa": 3, "ab": 8, "ac": 6, // ac остался на 6 (наш канал), aa и ab ушли
+	}}
+	nets := append(wfChurnNets(6, "p1"), wifiBss{
+		SSID: "aa", BSSID: "aa", Channel: 5, SignalPct: 85, Band: "2.4",
+	}, wifiBss{
+		SSID: "ab", BSSID: "ab", Channel: 9, SignalPct: 85, Band: "2.4",
+	}, wifiBss{
+		SSID: "ac", BSSID: "ac", Channel: 6, SignalPct: 85, Band: "2.4", // остался — виден в обоих сканах
+	})
+	cur := &wifiCur{Connected: true, SSID: "me", Channel: 6, Band: "2.4", SignalPct: 70}
+	_, recs, _ := analyzeWifi(cur, nets, &prev)
+	if _, ok := hasRec(recs, "wf_move"); ok {
+		t.Errorf("при авторежиме соседей wf_move не нужен: %v", recCodes(recs))
+	}
+	if _, ok := hasRec(recs, "wf_churn"); !ok {
+		t.Errorf("хочу честную wf_churn при скачущих соседях: %v", recCodes(recs))
+	}
+}
+
+func TestWifiUnstableWinnerBlocksMove(t *testing.T) {
+	// канал плохой, но лучший канал меняется между сканами (1 → 11):
+	// переезд откладывается — wf_churn
+	nets := wfChurnNets(6, "p1")
+	nets = append(nets, wifiBss{SSID: "z", BSSID: "zz", Channel: 1, SignalPct: 95, Band: "2.4"})
+	cur := &wifiCur{Connected: true, SSID: "me", Channel: 6, Band: "2.4", SignalPct: 70}
+	_, _, mem := analyzeWifi(cur, nets, nil) // прошёл скан, best=11
+
+	// второй скан: сеть z ушла с 1 на 11 → теперь лучшим стал другой канал
+	nets2 := wfChurnNets(6, "p1")
+	nets2 = append(nets2, wifiBss{SSID: "z", BSSID: "zz", Channel: 11, SignalPct: 95, Band: "2.4"})
+	cur2 := &wifiCur{Connected: true, SSID: "me", Channel: 6, Band: "2.4", SignalPct: 70}
+	_, recs, _ := analyzeWifi(cur2, nets2, &mem)
+	if _, ok := hasRec(recs, "wf_move"); ok {
+		t.Errorf("при скачущем победителе wf_move не нужен: %v", recCodes(recs))
+	}
+	if _, ok := hasRec(recs, "wf_churn"); !ok {
+		t.Errorf("хочу wf_churn при нестабильном победителе: %v", recCodes(recs))
+	}
+}
+
+// wsLoadPctCur — загрузка канала в процентах (для сообщений об ошибках).
+func wsLoadPctCur(nets []wifiBss, ch int) int {
+	l, _ := wsLoadAt("2.4", ch, nets)
+	return wsLoadPct(l)
 }
