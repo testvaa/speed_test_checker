@@ -374,7 +374,7 @@ func (nd *NetDiag) phasePing() {
 				r.Sent = p + 1
 				if err == nil {
 					r.Recv++
-					samples = append(samples, float64(rtt))
+					samples = append(samples, rtt)
 					r.MinMs, r.AvgMs, r.MaxMs, r.JitterMs = ndPingStats(samples)
 				} else if r.Err == "" {
 					r.Err = err.Error()
