@@ -116,6 +116,12 @@ func main() {
 			a.agent.invalidateDigest()
 			return out, err
 		},
+		TracertHost:  obsTracert,
+		NslookupHost: obsNslookup,
+		CheckPort:    obsCheckPort,
+		NetUsers: func() (string, error) {
+			return netUsersObs(a.dash.proc), nil
+		},
 	})
 	a.dash.SetAgent(a.agent)
 	a.dash.SetNetMon(a.netMon)

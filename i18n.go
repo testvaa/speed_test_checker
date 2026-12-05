@@ -176,7 +176,7 @@ var i18nTable = map[string][2]string{
 
 	// ── watch.go / ping ──────────────────────────────────────────────
 	"err_bad_host":      {"некорректный хост %q", "invalid host %q"},
-	"ping_summary_ok":   {"%s: отклик %d/%d, среднее %d мс (мин %d, макс %d)", "%s: replied %d/%d, avg %d ms (min %d, max %d)"},
+	"ping_summary_ok":   {"%s: отклик %d/%d, среднее %s мс (мин %s, макс %s)", "%s: replied %d/%d, avg %s ms (min %s, max %s)"},
 	"ping_summary_lost": {", потеряно %d", ", lost %d"},
 	"ping_summary_fail": {"%s: нет ответа (%d из %d попыток)%s", "%s: no reply (%d of %d attempts)%s"},
 	"watch_started":     {"Наблюдаю за %s каждые %d мин.", "Watching %s every %d min."},
@@ -187,6 +187,31 @@ var i18nTable = map[string][2]string{
 	"icmp_unreachable":  {"хост недоступен", "host unreachable"},
 	"icmp_timeout":      {"таймаут", "timeout"},
 	"icmp_general":      {"общая ошибка ICMP", "general ICMP error"},
+	"icmp_ttl_expired":  {"истёк TTL", "TTL expired"},
+
+	// ── nettools.go: классические утилиты как инструменты агента ────
+	"tracert_header":      {"Трассировка до", "Traceroute to"},
+	"tracert_hop":         {"%d  %s  %s мс", "%d  %s  %s ms"},
+	"tracert_hop_timeout": {"%d  *  нет ответа", "%d  *  no reply"},
+	"tracert_done":        {"адресат достигнут.", "destination reached."},
+	"tracert_incomplete":  {"адресат не ответил — путь неполный.", "destination did not reply — path incomplete."},
+	"tracert_unavailable": {"traceroute недоступен на этой системе", "traceroute is not available on this system"},
+	"nslookup_ok":         {"%s → %s", "%s → %s"},
+	"nslookup_no_records": {"%s: записей A/AAAA нет", "%s: no A/AAAA records"},
+	"nslookup_ptr":        {"%s → PTR: %s", "%s → PTR: %s"},
+	"nslookup_no_ptr":     {"%s: PTR-записи нет", "%s: no PTR record"},
+	"nslookup_fail":       {"%s: ошибка DNS: %v", "%s: DNS error: %v"},
+	"port_open":           {"%s — TCP открыт (ответ за %s мс)", "%s — TCP open (reply in %s ms)"},
+	"port_closed":         {"%s — не открыт: %v", "%s — not open: %v"},
+	"port_bad_range":      {"порт должен быть 1–65535", "port must be 1–65535"},
+	"net_users_header":    {"Сетевая активность сейчас (%d процессов):", "Network activity now (%d processes):"},
+	"net_users_row_conns": {"соед. %d", "conns %d"},
+	"net_users_per_sec":   {"с", "s"},
+	"net_users_empty":     {"активных сетевых соединений сейчас нет.", "no active network connections right now."},
+
+	// ── dashboard.html: блок инструментов в чате ─────────────────────
+	"chat_tools":    {"инструменты", "tools"},
+	"seconds_short": {"с", "s"},
 	"ping_resolve_err":  {"не удалось разрешить %s: %w", "cannot resolve %s: %w"},
 	"ping_no_ipv4":      {"%s: нет IPv4-адреса", "%s: no IPv4 address"},
 	"ping_need_ipv4":    {"%s: нужен IPv4-адрес", "%s: an IPv4 address is required"},
@@ -288,6 +313,10 @@ var i18nTable = map[string][2]string{
 	"tt_watch":        {"наблюдение за хостом", "host watch"},
 	"tt_unwatch":      {"остановка наблюдения", "stopping the watch"},
 	"tt_unwatch_all":  {"остановка всех наблюдений", "stopping all watches"},
+	"tt_tracert":      {"трассировка", "traceroute"},
+	"tt_nslookup":     {"DNS-запрос", "DNS lookup"},
+	"tt_check_port":   {"проверка порта", "port check"},
+	"tt_net_users":    {"кто потребляет интернет", "who is using the internet"},
 
 	// ── agent.go: сводка (digest + «Выводы») ─────────────────────────
 	"dg_no_data":     {"Измерений пока нет.", "No measurements yet."},
