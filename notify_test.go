@@ -1,9 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"image/color"
-	"image/png"
 	"strings"
 	"testing"
 )
@@ -100,31 +97,5 @@ func TestToastTitleKeys(t *testing.T) {
 		if e, ok := i18nTable[tk]; !ok || e[0] == "" || e[1] == "" {
 			t.Errorf("нет строки %q на RU/EN", tk)
 		}
-	}
-}
-
-func TestSparkPNG(t *testing.T) {
-	if sparkPNG([]tpGraphPt{{Down: 1}}, 100, 40, 1) != nil {
-		t.Error("одна точка — графика быть не должно")
-	}
-	pts := []tpGraphPt{{Down: 50, Up: 40}, {Down: 70, Up: 45}, {Down: 60, Up: 52}, {Down: 74, Up: 86}}
-	data := sparkPNG(pts, 364, 68, 1)
-	img, err := png.Decode(bytes.NewReader(data))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b := img.Bounds(); b.Dx() != 364 || b.Dy() != 68 {
-		t.Fatalf("размер %v", b)
-	}
-	if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
-		t.Errorf("угол не прозрачный: a=%d", a)
-	}
-	// последняя точка скачивания — непрозрачная зелёная
-	maxV := 86 * 1.08
-	lx := int(364 - 10 - 1)
-	ly := int(8 + (1-74/maxV)*(68-2-8))
-	c := color.NRGBAModel.Convert(img.At(lx, ly)).(color.NRGBA)
-	if c.A < 200 || c.G < c.R || c.G < c.B {
-		t.Errorf("в последней точке не зелёный: %+v", c)
 	}
 }

@@ -24,3 +24,5 @@ agent/
 SpeedTestTray.exe.sha256
 watch.json
 speedtest-archive-*.jsonl
+# Адрес дашборда первого экземпляра (для second-instance)
+dash.url

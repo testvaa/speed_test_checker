@@ -25,7 +25,7 @@ func pushToast(title, message, icon string) {
 	showToastXML(xml)
 }
 
-// pushToastSpec показывает тост с колонками, мини-графиком и кнопкой.
+// pushToastSpec показывает тост с колонками показателей.
 func pushToastSpec(t toastSpec) {
 	if t.Icon == "" && t.IconName != "" {
 		t.Icon = toastIconPath(t.IconName)
