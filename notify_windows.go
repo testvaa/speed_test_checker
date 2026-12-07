@@ -25,6 +25,14 @@ func pushToast(title, message, icon string) {
 	showToastXML(xml)
 }
 
+// pushToastSpec показывает тост с колонками, мини-графиком и кнопкой.
+func pushToastSpec(t toastSpec) {
+	if t.Icon == "" && t.IconName != "" {
+		t.Icon = toastIconPath(t.IconName)
+	}
+	showToastXML(t.XML())
+}
+
 // showToastXML запускает PowerShell с собранным XML (base64 внутри скрипта,
 // поэтому содержимое тоста не может сломать сам скрипт).
 func showToastXML(xml string) {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -47,9 +48,10 @@ type dashEntry struct {
 	DurMs  int64     `json:"dur_ms"`
 	Trunc  bool      `json:"trunc,omitempty"`
 	Err    string    `json:"err,omitempty"`
-	Server string    `json:"server,omitempty"` // город сервера Cloudflare (куда «пингуемся»)
-	Colo   string    `json:"colo,omitempty"`   // IATA-код точки присутствия
+	Server string    `json:"server,omitempty"` // город сервера замера (куда «пингуемся»)
+	Colo   string    `json:"colo,omitempty"`   // IATA-код точки присутствия (LibreSpeed — спонсор)
 	Net    string    `json:"net,omitempty"`    // AS-организация клиента (провайдер / VPN)
+	Prov   string    `json:"prov,omitempty"`   // сервис замера; пусто — Cloudflare (старые записи)
 }
 
 // Dashboard — встроенный веб-дашборд: страница и JSON-API на 127.0.0.1.
@@ -57,6 +59,7 @@ type dashEntry struct {
 type Dashboard struct {
 	mu  sync.Mutex
 	url string
+	srv *http.Server // для Shutdown при выходе
 
 	histPath string
 	history  []dashEntry // новые в конце
@@ -74,7 +77,8 @@ type Dashboard struct {
 	phaseFrac  float64
 	checkStart time.Time
 
-	ratePause bool      // пауза автопроверок после 429 от Cloudflare
+	ratePause bool      // пауза автопроверок после 429 от сервиса замера
+	provider  string    // сервис замера (provider.go)
 	nextCheck time.Time // когда следующая автопроверка
 
 	proc    *ProcNet  // «кто потребляет интернет» для /api/procnet
@@ -90,6 +94,8 @@ type Dashboard struct {
 
 	archMu sync.Mutex
 	archSt archStatus // экспорт/импорт архива (одна операция за раз)
+
+	histSaveMu sync.Mutex // очередь записей history.json
 
 	onRun           func()
 	onNetRate       func(int)
@@ -131,6 +137,7 @@ func NewDashboard(cfg *Config, histPath string) *Dashboard {
 		badMbps:     cfg.BadMbps,
 		goodMbps:    cfg.GoodMbps,
 		netRateMs:   nearestNetRateMs(cfg.NetRateMs),
+		provider:    cfg.Provider,
 		proc:        NewProcNet(),
 	}
 	if data, err := os.ReadFile(histPath); err == nil {
@@ -143,6 +150,13 @@ func NewDashboard(cfg *Config, histPath string) *Dashboard {
 func (d *Dashboard) SetInterval(min int) {
 	d.mu.Lock()
 	d.intervalMin = min
+	d.mu.Unlock()
+}
+
+// SetProvider вызывается при смене сервиса замера.
+func (d *Dashboard) SetProvider(id string) {
+	d.mu.Lock()
+	d.provider = id
 	d.mu.Unlock()
 }
 
@@ -175,6 +189,8 @@ func (d *Dashboard) Start() {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/", d.servePage)
 		mux.HandleFunc("/orb.js", d.serveOrbJS)
+		mux.HandleFunc("/tray", serveTrayPage) // страница панели (WebView2)
+		mux.HandleFunc("/api/tray/state", serveTrayState)
 		mux.HandleFunc("/api/state", d.serveState)
 		mux.HandleFunc("/api/run", d.serveRun)
 		mux.HandleFunc("/api/netrate", d.serveNetRate)
@@ -200,21 +216,87 @@ func (d *Dashboard) Start() {
 		mux.HandleFunc("/api/update/install", d.serveUpdateInstall)
 		mux.HandleFunc("/api/update/cancel", d.serveUpdateCancel)
 		mux.HandleFunc("/api/autostart", d.serveAutostart)
-		// DNS-rebinding: слушаем только 127.0.0.1, но сторонний сайт может
-		// резолвить свой домен на 127.0.0.1 и слать запросы из браузера —
-		// принимаем только ожидаемый Host
+		srv := &http.Server{
+			Handler:           localGuard(port, mux),
+			ReadHeaderTimeout: 5 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			// WriteTimeout нет: чат агента отвечает долго
+		}
+		d.mu.Lock()
+		d.srv = srv
+		d.mu.Unlock()
 		go func() {
-			_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Host != fmt.Sprintf("127.0.0.1:%d", port) && r.Host != "localhost" {
-					http.Error(w, T("err_local_only"), http.StatusForbidden)
-					return
-				}
-				mux.ServeHTTP(w, r)
-			}))
+			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+				appLogf("dashboard: %v", err)
+			}
 		}()
 		return
 	}
 	fmt.Fprintln(os.Stderr, T("dash_ports_busy", dashBasePort, dashBasePort+dashPortSpan-1))
+}
+
+// localGuard — защита локального API от чужих сайтов в браузере.
+//
+// DNS-rebinding: сайт может резолвить свой домен в 127.0.0.1 — принимаем
+// только точный Host «127.0.0.1:порт» или «localhost:порт».
+//
+// CSRF: любая открытая вкладка может послать «простой» POST на 127.0.0.1
+// (запуск обновления, очистка истории, импорт архива). Изменяющие запросы
+// пускаем, только если браузер говорит, что они с нашей же страницы:
+// Sec-Fetch-Site = same-origin/none, а без него — Origin пустой или наш.
+// Запросы без обоих заголовков — не из браузера (curl, скрипты), их
+// подделать с чужой страницы нельзя.
+func localGuard(port int, next http.Handler) http.Handler {
+	hosts := map[string]bool{
+		fmt.Sprintf("127.0.0.1:%d", port): true,
+		fmt.Sprintf("localhost:%d", port): true,
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !hosts[r.Host] {
+			http.Error(w, T("err_local_only"), http.StatusForbidden)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		default:
+			if !sameOriginRequest(r) {
+				http.Error(w, T("err_local_only"), http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// sameOriginRequest — запрос пришёл со страницы того же origin (или не
+// из браузера вовсе).
+func sameOriginRequest(r *http.Request) bool {
+	if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" {
+		return sfs == "same-origin" || sfs == "none"
+	}
+	origin := r.Header.Get("Origin")
+	return origin == "" || origin == "http://"+r.Host
+}
+
+// Shutdown останавливает HTTP-сервер (выход из приложения): новые запросы
+// не принимаются, идущие — дорабатывают не дольше timeout.
+func (d *Dashboard) Shutdown(timeout time.Duration) {
+	d.mu.Lock()
+	srv := d.srv
+	d.mu.Unlock()
+	if srv == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		_ = srv.Close()
+	}
+}
+
+// dashURLPath — файл с адресом запущенного дашборда (для второго запуска).
+func dashURLPath(cfgPath string) string {
+	return filepath.Join(filepath.Dir(cfgPath), "dash.url")
 }
 
 // URL возвращает адрес дашборда (пустая строка — сервер не запущен).
@@ -288,6 +370,7 @@ func (d *Dashboard) ApplyResult(res *Result) {
 		Ping: res.PingMs, Jitter: res.JitterMs, Loss: res.LossPct,
 		DurMs: dur, Trunc: res.Truncated, Err: res.Err,
 		Server: res.ServerCity, Colo: res.Colo, Net: res.Network,
+		Prov: provTag(res.Provider),
 	})
 	if len(d.history) > dashHistCap {
 		d.history = d.history[len(d.history)-dashHistCap:]
@@ -296,22 +379,24 @@ func (d *Dashboard) ApplyResult(res *Result) {
 	d.saveHistory()
 }
 
-// saveHistory пишет history.json атомарно (tmp + rename), как traffic.json.
+// saveHistory пишет history.json атомарно (writeFileAtomic), как
+// traffic.json. histSaveMu выстраивает записи в очередь, а снимок берётся
+// под ним же — поздняя запись не затрётся ранней.
 func (d *Dashboard) saveHistory() {
 	if d.histPath == "" {
 		return // тесты: история только в памяти
 	}
+	d.histSaveMu.Lock()
+	defer d.histSaveMu.Unlock()
 	d.mu.Lock()
 	data, err := json.MarshalIndent(d.history, "", "  ")
 	d.mu.Unlock()
 	if err != nil {
 		return
 	}
-	tmp := d.histPath + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
-		return
+	if err := writeFileAtomic(d.histPath, append(data, '\n'), 0o644); err != nil {
+		appLogf("history: %v", err)
 	}
-	_ = os.Rename(tmp, d.histPath)
 }
 
 func (d *Dashboard) servePage(w http.ResponseWriter, r *http.Request) {
@@ -347,6 +432,8 @@ type dashState struct {
 	GoodMbps    float64      `json:"goodMbps"`
 	NetRateMs   int          `json:"netRateMs"`
 	RatePause   bool         `json:"ratePause"`           // пауза автопроверок после 429
+	Provider    string       `json:"provider"`            // сервис замера: id
+	ProvName    string       `json:"provName"`            // и его имя для шапки
 	NextCheck   string       `json:"nextCheck,omitempty"` // RFC3339 следующей автопроверки
 	Lang        string       `json:"lang"`
 	Watch       []WatchJob   `json:"watch,omitempty"`
@@ -374,6 +461,8 @@ func (d *Dashboard) serveState(w http.ResponseWriter, r *http.Request) {
 		GoodMbps:    d.goodMbps,
 		NetRateMs:   d.netRateMs,
 		RatePause:   d.ratePause,
+		Provider:    d.provider,
+		ProvName:    providerName(d.provider),
 		NextCheck: func() string {
 			if d.ratePause && !d.nextCheck.IsZero() {
 				return d.nextCheck.Format(time.RFC3339)
@@ -760,4 +849,13 @@ func openBrowser(url string) {
 	default:
 		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
 	}
+}
+
+// provTag — сервис для записи истории: Cloudflare не пишем (так выглядят и
+// все старые записи), остальные — по id.
+func provTag(id string) string {
+	if id == provCloudflare {
+		return ""
+	}
+	return id
 }

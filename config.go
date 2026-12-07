@@ -5,24 +5,37 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 )
+
+// cfgMu охраняет поля Config: конфиг меняют трей, панель, дашборд и агент
+// из разных горутин, читают — цикл проверок и отрисовка. Писатели меняют
+// поля только через app.updateCfg (Lock), читатели берут Snapshot (RLock).
+var cfgMu sync.RWMutex
+
+// cfgSaveMu выстраивает записи config.json в очередь: снимок для файла
+// делается под ним же, поэтому позже начатая запись всегда свежее.
+var cfgSaveMu sync.Mutex
 
 // Config — настройки утилиты. Хранятся в config.json рядом с exe
 // (если каталог недоступен для записи — в %APPDATA%\SpeedTestTray).
 type Config struct {
-	IntervalMin   int     `json:"interval_min"`   // период проверок, минут
-	DownloadMB    int     `json:"download_mb"`    // объём теста загрузки, МБ
-	UploadMB      int     `json:"upload_mb"`      // объём теста отдачи, МБ
-	LatencyProbes int     `json:"latency_probes"` // число проб для пинга/джиттера
-	LossProbes    int     `json:"loss_probes"`    // число проб для оценки потерь (0 = выключено)
-	BadMbps       float64 `json:"bad_mbps"`       // ниже — плохо: красная иконка + уведомление
-	GoodMbps      float64 `json:"good_mbps"`      // выше — хорошо: зелёная; между — норма, жёлтая
-	NotifyMode    string  `json:"notify_mode"`    // all / problems / off
-	TimeoutSec    int     `json:"timeout_sec"`    // таймаут каждого этапа, секунд
-	NetRateMs     int     `json:"net_rate_ms"`    // частота опроса сети/обновления живого графика, мс
-	Lang          string  `json:"lang"`           // язык интерфейса: ru / en (нет поля — по языку ОС)
+	IntervalMin   int     `json:"interval_min"`          // период проверок, минут
+	DownloadMB    int     `json:"download_mb"`           // объём теста загрузки, МБ
+	UploadMB      int     `json:"upload_mb"`             // объём теста отдачи, МБ
+	LatencyProbes int     `json:"latency_probes"`        // число проб для пинга/джиттера
+	LossProbes    int     `json:"loss_probes"`           // число проб для оценки потерь (0 = выключено)
+	BadMbps       float64 `json:"bad_mbps"`              // ниже — плохо: красная иконка + уведомление
+	GoodMbps      float64 `json:"good_mbps"`             // выше — хорошо: зелёная; между — норма, жёлтая
+	NotifyMode    string  `json:"notify_mode"`           // all / problems / off
+	TimeoutSec    int     `json:"timeout_sec"`           // таймаут каждого этапа, секунд
+	NetRateMs     int     `json:"net_rate_ms"`           // частота опроса сети/обновления живого графика, мс
+	Lang          string  `json:"lang"`                  // язык интерфейса: ru / en (нет поля — по языку ОС)
 	AutoUpdate    *bool   `json:"auto_update,omitempty"` // автообновление: nil = включено (выключается явно)
 	AutoStart     *bool   `json:"autostart,omitempty"`   // автозапуск при старте Windows: nil = выключено (включается явно)
+	PanelGraph    bool    `json:"panel_graph,omitempty"` // ВРЕМЕННО: вид панели — график (вариант В); список — по умолчанию
+	Provider      string  `json:"provider"`              // сервис замера: cloudflare / mlab / librespeed (provider.go)
 
 	// ИИ-агент: локальный llama-server + модель (запускается по кнопке на дашборде).
 	AgentLlamaServer string `json:"agent_llama_server"` // путь до llama-server.exe (относительно exe или абсолютный)
@@ -46,6 +59,7 @@ func defaultConfig() Config {
 		NotifyMode:    "all",
 		TimeoutSec:    30,
 		NetRateMs:     2000,
+		Provider:      provCloudflare,
 
 		AgentLlamaServer: filepath.Join("agent", serverExeName()),
 		AgentModel:       filepath.Join("agent", "models", "lfm3-1.7b-q4_k_m.gguf"),
@@ -125,6 +139,9 @@ func (c *Config) normalize() {
 	}
 	c.TimeoutSec = clampInt(c.TimeoutSec, 5, 600)
 	c.NetRateMs = nearestNetRateMs(c.NetRateMs)
+	if !validProvider(c.Provider) { // нет поля (старый config.json) или опечатка
+		c.Provider = d.Provider
+	}
 	switch c.Lang {
 	case LangRu, LangEn:
 	default:
@@ -145,9 +162,18 @@ func (c *Config) normalize() {
 	}
 }
 
+// Snapshot — согласованная копия настроек для чтения без гонок.
+// Указатели AutoUpdate/AutoStart в копии общие, но их никто не меняет
+// по месту: SetAutoUpdate/SetAutoStart подменяют указатель целиком.
+func (c *Config) Snapshot() Config {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+	return *c
+}
+
 // AutoUpdateEnabled — включено ли автообновление: поле отсутствует
 // (nil) или true; false — только явным выключением.
-func (c *Config) AutoUpdateEnabled() bool {
+func (c Config) AutoUpdateEnabled() bool {
 	return c.AutoUpdate == nil || *c.AutoUpdate
 }
 
@@ -158,7 +184,7 @@ func (c *Config) SetAutoUpdate(on bool) {
 
 // AutoStartEnabled — включён ли автозапуск при старте Windows:
 // поле отсутствует (nil) или false — выключено, true — явным включением.
-func (c *Config) AutoStartEnabled() bool {
+func (c Config) AutoStartEnabled() bool {
 	return c.AutoStart != nil && *c.AutoStart
 }
 
@@ -213,9 +239,19 @@ func LoadConfig(create bool) (*Config, string) {
 	cfg := defaultConfig()
 	data, err := os.ReadFile(path)
 	if err == nil {
-		if err := json.Unmarshal(data, &cfg); err != nil {
-			fmt.Fprintln(os.Stderr, T("cfg_parse_err", path, err))
+		if perr := json.Unmarshal(data, &cfg); perr != nil {
+			fmt.Fprintln(os.Stderr, T("cfg_parse_err", path, perr))
 			cfg = defaultConfig()
+			// не терять файл молча: следующая запись затёрла бы его
+			// дефолтами — откладываем копию для разбора (только в режиме
+			// трея; -once/-netmon файлы не трогают)
+			if create {
+				bad := path + ".bad-" + time.Now().Format("20060102-150405")
+				if os.Rename(path, bad) == nil {
+					appLogf("config: %s повреждён (%v) — копия %s, настройки по умолчанию", path, perr, bad)
+					err = os.ErrNotExist // пересоздать config.json с дефолтами
+				}
+			}
 		}
 	} else if !os.IsNotExist(err) {
 		fmt.Fprintln(os.Stderr, T("cfg_read_err", path, err))
@@ -230,11 +266,16 @@ func LoadConfig(create bool) (*Config, string) {
 	return &cfg, path
 }
 
-// Save записывает конфиг в файл.
+// Save атомарно записывает конфиг в файл. Нельзя звать под cfgMu.Lock:
+// снимок для записи берётся здесь же под RLock.
 func (c *Config) Save(path string) error {
+	cfgSaveMu.Lock()
+	defer cfgSaveMu.Unlock()
+	cfgMu.RLock()
 	data, err := json.MarshalIndent(c, "", "  ")
+	cfgMu.RUnlock()
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(data, '\n'), 0o644)
+	return writeFileAtomic(path, append(data, '\n'), 0o644)
 }

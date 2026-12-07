@@ -168,12 +168,7 @@ func (d *Dashboard) ExportArchiveFile(path string) (string, error) {
 		return "", err
 	}
 	d.setArchProg(T("arch_write_file"), 0.5, 0, 0)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		d.setArchErr(T("arch_export_err", err.Error()))
-		return "", err
-	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := writeFileAtomic(path, data, 0o644); err != nil {
 		d.setArchErr(T("arch_export_err", err.Error()))
 		return "", err
 	}

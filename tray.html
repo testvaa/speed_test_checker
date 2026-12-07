@@ -1,0 +1,970 @@
+<!doctype html>
+<!-- tray.html — панель-флайаут у трея (WebView2): шапка со статусом,
+     кнопка проверки с прогрессом, hero ↓/↑, секции «Качество / Подключение /
+     Трафик», интервал, футер «Дашборд | Настройки». Второй вид — «График»,
+     третий — «Настройки» (там же выход из приложения).
+
+     Данные: хост пушит снимок через window.__tpState раз в секунду и по
+     событиям; fetch('/api/tray/state') — только страховка, если пуша не было
+     дольше 3 с. DOM строится один раз: обновление меняет только тексты,
+     классы и атрибуты — кнопки не пересоздаются, клики не теряются.
+     Данные выводятся только через textContent (без innerHTML).
+
+     Протокол клика → хост: {act} + ровно одно значение: v — число,
+     s — строка, b — флаг (см. tpMsg в traypanel_types.go).
+
+     Типографика: Segoe UI Variable Text 13px для строк, Display 600 для
+     крупных чисел, tabular-nums для всех цифр, Cascadia Mono только для IP;
+     минимум 11px; без transform в вёрстке. Чёткость текста на Windows
+     зависит от DPI-режима окна (Per-Monitor V2 в хосте), а не от CSS. -->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SpeedTestTray</title>
+<style>
+:root{
+  --sans:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
+  --display:"Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,sans-serif;
+  --mono:"Cascadia Mono",Consolas,ui-monospace,monospace;
+  --bg:#191B1F;
+  --card:#22252B;     --card-h:#2A2E36;
+  --text:#F3F4F6;     --lbl:#9CA3AF;    --cap:#8B939E;
+  --ok:#34D399;       --blue:#60A5FA;   --warn:#E5A13C;  --bad:#F87171;
+  --accent:#18794D;   --accent-h:#1A8253;
+  --inset:#131518;    --seg-on:#343A45;
+  --div:#2D3139;      --rowdiv:#262A31;
+  --focus:rgba(255,255,255,.85);
+  --pill-ok:#17342A;  --pill-warn:#392F17; --pill-bad:#391B1B; --pill-idle:#262A31;
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+html,body{height:100%;}
+body{
+  font-family:var(--sans);font-size:13px;line-height:1.3;font-weight:400;color:var(--text);
+  font-synthesis:none;font-variant-numeric:tabular-nums;
+  background:var(--bg);overflow:hidden;cursor:default;position:relative;
+  user-select:none;
+}
+.mono{font-family:var(--mono);}
+.sel{user-select:text;cursor:text;}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;}
+button:focus-visible{outline:2px solid var(--focus);outline-offset:1px;}
+
+/* ── виды: прокрутка, если окно ниже панели (маленький экран при 150 %) ── */
+.view{position:absolute;inset:0;display:none;flex-direction:column;
+  padding:12px 14px;overflow-y:auto;overflow-x:hidden;}
+.view.on{display:flex;}
+.view::-webkit-scrollbar{width:6px;}
+.view::-webkit-scrollbar-thumb{background:#3A3F48;border-radius:3px;}
+
+/* ── шапка ── */
+.head{display:flex;align-items:center;gap:8px;height:24px;flex:none;min-width:0;}
+.logo{width:20px;height:20px;border-radius:6px;background:#17342A;display:flex;
+  align-items:center;justify-content:center;flex:none;}
+.name{font-size:13px;font-weight:600;flex:none;}
+.badge{margin-left:auto;display:none;align-items:center;gap:6px;height:22px;min-width:0;
+  padding:0 9px;border-radius:11px;font-size:12px;font-weight:600;white-space:nowrap;}
+.badge.on{display:inline-flex;}
+.badge .bt{overflow:hidden;text-overflow:ellipsis;}
+.dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none;}
+.b-ok{background:var(--pill-ok);color:var(--ok);}
+.b-warn{background:var(--pill-warn);color:var(--warn);}
+.b-bad,.b-offline{background:var(--pill-bad);color:var(--bad);}
+.b-offline .dot{border-radius:1px;}
+.b-idle,.b-checking{background:var(--pill-idle);color:var(--lbl);}
+@media (prefers-reduced-motion:no-preference){
+  .b-checking .dot{animation:pulse 1.6s ease-in-out infinite;}
+  @keyframes pulse{50%{opacity:.35}}
+}
+
+/* ── кнопки ── */
+.btn{display:flex;align-items:center;justify-content:center;gap:8px;
+  border-radius:8px;flex:none;position:relative;overflow:hidden;}
+/* Главная кнопка. Приёмы — из Magic UI (shiny button, border beam,
+   pulsating button), переписаны на чистый CSS без React:
+   покой  — объёмный градиент, по наведению по кнопке пробегает блик;
+   клик   — волна от точки нажатия;
+   работа — кнопка заполняется по общему прогрессу, по заливке скользит
+            отсвет, по рамке бежит световой луч, слева «эквалайзер»;
+   финиш  — рисуется галочка, от кнопки расходится кольцо. */
+@property --shx{syntax:'<percentage>';inherits:false;initial-value:-40%;}
+@property --beam{syntax:'<angle>';inherits:false;initial-value:0deg;}
+.btn-main{height:34px;font-size:13px;font-weight:600;color:#fff;isolation:isolate;
+  background:linear-gradient(180deg,#1E8C5A 0%,var(--accent) 100%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.16),inset 0 -1px 0 rgba(0,0,0,.18),0 1px 2px rgba(0,0,0,.35);}
+.btn-main:hover{background:linear-gradient(180deg,#229866 0%,var(--accent-h) 100%);}
+.btn-main:active{background:linear-gradient(180deg,#1A7F50 0%,#156B44 100%);}
+.btn-main::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;opacity:0;
+  background:linear-gradient(105deg,transparent calc(var(--shx) - 18%),
+    rgba(255,255,255,.28) var(--shx),transparent calc(var(--shx) + 18%));}
+.btn-main.busy{background:var(--inset);color:var(--text);cursor:default;
+  box-shadow:inset 0 0 0 1px var(--div);}
+.btn-main.busy::before{display:none;}
+.btn-main .ic,.btn-main .ok{flex:none;}
+.btn-main .ok,.btn-main .eq,.btn-main .fill,.btn-main .beam{display:none;}
+.btn-main.busy .ic,.btn-main.done .ic{display:none;}
+.btn-main.busy .eq{display:flex;}
+.btn-main.busy .fill,.btn-main.busy .beam{display:block;}
+.btn-main.done .ok{display:block;}
+[data-runtx]{white-space:nowrap;}
+
+/* заливка прогресса: ширина = общий прогресс по фазам */
+.fill{position:absolute;left:0;top:0;bottom:0;width:0;z-index:-1;overflow:hidden;
+  background:linear-gradient(90deg,rgba(52,211,153,.08),rgba(52,211,153,.30));}
+.fill::before{content:"";position:absolute;right:0;top:0;bottom:0;width:2px;
+  background:#6EE7B7;box-shadow:0 0 10px 2px rgba(52,211,153,.6);}
+.fill::after{content:"";position:absolute;top:0;bottom:0;left:0;width:60%;
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.14),transparent);
+  transform:translateX(-120%);}
+/* луч по рамке: вращающийся конический градиент, маской оставлена рамка 1px */
+.beam{position:absolute;inset:0;border-radius:inherit;padding:1px;pointer-events:none;z-index:1;
+  background:conic-gradient(from var(--beam),transparent 0 62%,rgba(52,211,153,.15) 72%,
+    #34D399 86%,#D1FAE5 90%,transparent 91%);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  -webkit-mask-composite:xor;mask-composite:exclude;}
+/* эквалайзер: три полосы — «идёт обмен данными» */
+.eq{align-items:flex-end;gap:2px;height:12px;flex:none;}
+.eq i{width:2px;height:100%;border-radius:1px;background:var(--ok);transform:scaleY(.6);
+  transform-origin:50% 100%;}
+.eq i:nth-child(2){transform:scaleY(1);} .eq i:nth-child(3){transform:scaleY(.4);}
+/* волна от клика */
+.rip{position:absolute;z-index:-1;border-radius:50%;pointer-events:none;
+  width:16px;height:16px;margin:-8px 0 0 -8px;background:rgba(255,255,255,.35);opacity:0;}
+.ok path{stroke-dasharray:1;stroke-dashoffset:0;}
+
+@media (prefers-reduced-motion:no-preference){
+  .btn-main{transition:transform .12s ease,box-shadow .2s ease;}
+  .btn-main:not(.busy):active{transform:scale(.985);}
+  .btn-main:not(.busy):hover::before{opacity:1;animation:shine .9s cubic-bezier(.4,0,.2,1) both;}
+  @keyframes shine{from{--shx:-40%}to{--shx:140%}}
+  .btn-main .ic{transition:transform .2s ease;}
+  .btn-main:not(.busy):hover .ic{transform:translateX(2px);}
+  .fill{transition:width .5s cubic-bezier(.22,1,.36,1);}
+  .fill::after{animation:sheen 3.4s ease-in-out infinite;}
+  @keyframes sheen{to{transform:translateX(260%)}}
+  .beam{animation:beam 6s linear infinite;}
+  @keyframes beam{to{--beam:360deg}}
+  .eq i{animation:eq 1.4s ease-in-out infinite;}
+  .eq i:nth-child(2){animation-delay:-.9s;} .eq i:nth-child(3){animation-delay:-.45s;}
+  @keyframes eq{0%,100%{transform:scaleY(.3)}50%{transform:scaleY(1)}}
+  .rip{animation:rip .6s ease-out;}
+  @keyframes rip{from{opacity:1;transform:scale(0)}to{opacity:0;transform:scale(24)}}
+  .btn-main.done{animation:ring .9s ease-out;}
+  @keyframes ring{
+    0%{box-shadow:0 0 0 0 rgba(52,211,153,.6),inset 0 1px 0 rgba(255,255,255,.16)}
+    100%{box-shadow:0 0 0 9px rgba(52,211,153,0),inset 0 1px 0 rgba(255,255,255,.16)}}
+  .btn-main.done .ok path{animation:draw .45s cubic-bezier(.65,0,.35,1) both;}
+  @keyframes draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+  .btn-main.done [data-runtx]{animation:fadein .35s ease both;}
+  @keyframes fadein{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+}
+.fbtn{display:flex;align-items:center;justify-content:center;gap:6px;height:32px;min-width:0;
+  background:var(--card);border-radius:8px;font-size:13px;font-weight:600;padding:0 10px;}
+.fbtn:hover{background:var(--card-h);}
+.fbtn .ic{color:var(--lbl);flex:none;}
+.fbtn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+
+/* ── hero: ↓ | ↑ ── */
+.hero{display:grid;grid-template-columns:1fr 1px 1fr;background:var(--card);
+  border-radius:8px;height:56px;flex:none;}
+.hero>div{display:flex;flex-direction:column;justify-content:center;padding:0 12px;min-width:0;}
+.hero .sep{background:var(--div);padding:0;margin:10px 0;}
+.hcap{display:flex;gap:5px;align-items:baseline;font-size:12px;color:var(--lbl);white-space:nowrap;}
+.hval{display:flex;align-items:baseline;gap:5px;margin-top:2px;white-space:nowrap;min-width:0;}
+.hnum{font-family:var(--display);font-size:24px;font-weight:600;line-height:1;}
+.unit{font-size:12px;color:var(--lbl);}
+.v-dl{color:var(--ok);} .v-ul{color:var(--blue);}
+.stale .hnum,.stale .rv{opacity:.5;}
+
+/* ── секции со строками ── */
+.cap{font-size:12px;font-weight:600;color:var(--cap);
+  height:16px;line-height:16px;margin-bottom:4px;flex:none;}
+.sec{flex:none;margin-top:10px;}
+.row{display:flex;align-items:center;gap:12px;height:22px;min-width:0;}
+.row+.row{border-top:1px solid var(--rowdiv);}
+.rl{color:var(--lbl);flex:none;}
+.rv{margin-left:auto;display:flex;align-items:baseline;gap:4px;min-width:0;
+  color:var(--text);white-space:nowrap;}
+.rv .t{overflow:hidden;text-overflow:ellipsis;min-width:0;}
+.rv.mono{font-size:12px;}
+.warn{color:var(--warn);} .bad{color:var(--bad);}
+.arr{font-weight:600;} .a-dl{color:var(--ok);} .a-ul{color:var(--blue);}
+
+/* ── сегменты (интервал, настройки) ── */
+.introw{display:flex;align-items:center;gap:6px;height:28px;flex:none;margin-top:10px;}
+.intlab{font-size:12px;color:var(--lbl);flex:1 1 auto;min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.segs{display:flex;background:var(--inset);border-radius:7px;padding:2px;flex:none;}
+.segs button{height:24px;min-width:28px;padding:0 4px;border-radius:5px;font-size:12px;font-weight:600;
+  color:var(--lbl);display:flex;align-items:center;justify-content:center;white-space:nowrap;}
+.segs button:hover{color:var(--text);}
+.segs button.on{background:var(--seg-on);color:var(--text);}
+
+/* ── футер ── */
+.foot{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:auto;padding-top:10px;flex:none;}
+
+/* ── вид «График» ── */
+.gnums{display:grid;grid-template-columns:1fr 1px 1fr;height:44px;flex:none;margin-top:10px;}
+.gnums>div{display:flex;flex-direction:column;justify-content:center;padding:0 4px;min-width:0;}
+.gnums .sep{background:var(--div);padding:0;margin:6px 0;}
+.gnum{font-family:var(--display);font-size:22px;font-weight:600;line-height:1;}
+.gchart{background:var(--card);border-radius:8px;flex:1 1 auto;min-height:110px;
+  margin-top:10px;position:relative;overflow:hidden;}
+.gchart svg{position:absolute;inset:0;display:block;}
+.gchart .ggrid{stroke:rgba(255,255,255,.07);stroke-dasharray:2 4;}
+.gchart .glab{font-size:11px;fill:var(--cap);font-family:var(--sans);}
+.gx,.gdot,.gtip{position:absolute;z-index:2;pointer-events:none;opacity:0;}
+.gx{top:8px;bottom:8px;width:1px;margin-left:-.5px;
+  background:linear-gradient(180deg,rgba(243,244,246,0),rgba(243,244,246,.35) 25%,
+    rgba(243,244,246,.35) 75%,rgba(243,244,246,0));}
+.gdot{width:8px;height:8px;margin:-4px 0 0 -4px;border-radius:50%;}
+.gd-dl{background:#34D399;box-shadow:0 0 0 2px var(--card),0 0 0 7px rgba(52,211,153,.18);}
+.gd-ul{background:#60A5FA;box-shadow:0 0 0 2px var(--card),0 0 0 7px rgba(96,165,250,.18);}
+.gtip{display:flex;flex-direction:column;gap:3px;padding:7px 9px;border-radius:9px;
+  background:rgba(19,21,24,.94);border:1px solid var(--div);box-shadow:0 8px 22px rgba(0,0,0,.45);
+  font-size:12px;white-space:nowrap;transform:translateY(3px);}
+.gtt{align-self:flex-start;font-size:11px;font-weight:600;color:#fff;background:var(--accent);
+  border-radius:999px;padding:1px 7px;margin-bottom:1px;}
+.gtr{display:flex;align-items:baseline;gap:5px;}
+.gtr b{font-family:var(--display);font-size:13px;font-weight:600;}
+.gchart.hov .gx,.gchart.hov .gdot,.gchart.hov .gtip{opacity:1;transform:none;}
+@media (prefers-reduced-motion:no-preference){
+  .gx,.gdot{transition:opacity .15s ease,left .12s ease,top .12s ease;}
+  .gtip{transition:opacity .15s ease,transform .15s ease,left .12s ease,top .12s ease;}
+  .gchart .ghalo{transform-box:fill-box;transform-origin:center;animation:halo 2.2s ease-out infinite;}
+  @keyframes halo{from{transform:scale(1);opacity:.55}to{transform:scale(3.4);opacity:0}}
+}
+@media (prefers-reduced-motion:reduce){ .gchart .ghalo{display:none;} }
+.gempty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  font-size:12px;color:var(--cap);padding:0 16px;text-align:center;}
+.gchips{display:flex;gap:6px;height:24px;flex:none;margin-top:8px;}
+.chip{display:flex;align-items:center;gap:4px;padding:0 8px;background:var(--card);
+  border-radius:7px;font-size:12px;color:var(--lbl);white-space:nowrap;}
+.chip b{font-weight:600;color:var(--text);}
+.gnet{display:flex;align-items:center;height:20px;font-size:12px;color:var(--lbl);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none;margin-top:4px;}
+
+/* ── вид «Настройки» ── */
+.back{display:flex;align-items:center;gap:8px;height:28px;font-size:14px;
+  font-weight:600;flex:none;color:var(--text);align-self:flex-start;padding:0 6px 0 2px;border-radius:6px;}
+.back:hover{color:var(--lbl);}
+.hline{border:0;border-top:1px solid var(--rowdiv);margin:8px 0;flex:none;}
+.sgroup{flex:none;margin-bottom:8px;}
+.srow{display:flex;align-items:center;gap:12px;height:32px;min-width:0;}
+.srow .rl{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.sw{width:40px;height:20px;border-radius:10px;background:var(--inset);border:1px solid #3A3F48;
+  position:relative;flex:none;}
+.sw i{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#B7BDC7;}
+.sw[aria-checked="true"]{background:var(--accent);border-color:var(--accent);}
+.sw[aria-checked="true"] i{left:22px;background:#fff;}
+@media (prefers-reduced-motion:no-preference){ .sw,.sw i{transition:left .12s ease,background .12s ease;} }
+.sfoot{margin-top:auto;padding-top:8px;display:flex;flex-direction:column;gap:6px;flex:none;}
+.shint{height:20px;display:flex;align-items:center;justify-content:center;
+  gap:5px;font-size:11px;color:var(--cap);}
+.phint{font-size:11px;line-height:1.35;color:var(--cap);margin:0 0 4px;}
+</style>
+</head>
+<body>
+
+<!-- ═══ вид: список (по умолчанию) ═══ -->
+<div class="view on" id="vmain">
+  <div class="head">
+    <span class="logo" aria-hidden="true">
+      <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+        <path d="M1 8.5 L3.2 8.5 L4.6 3.5 L6.4 10 L7.8 6.5 L11 6.5"
+              stroke="#34D399" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </span>
+    <span class="name">SpeedTestTray</span>
+    <span class="badge" data-badge role="status"><span class="dot"></span><span class="bt"></span></span>
+  </div>
+
+  <button class="btn btn-main" data-act="run" style="margin-top:10px">
+    <span class="fill" data-bar aria-hidden="true"></span>
+    <span class="beam" aria-hidden="true"></span>
+    <svg class="ic" width="10" height="12" viewBox="0 0 10 12" fill="none" aria-hidden="true">
+      <path d="M1.5 1.8 Q1.5 1 2.2 1.4 L8.6 5.4 Q9.3 6 8.6 6.6 L2.2 10.6 Q1.5 11 1.5 10.2 Z" fill="currentColor"/>
+    </svg>
+    <svg class="ok" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path d="M2.2 6.4 L4.9 9 L9.8 3.2" pathLength="1" stroke="#fff" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>
+    <span data-runtx></span>
+  </button>
+
+  <div class="hero" id="hero" style="margin-top:10px">
+    <div>
+      <span class="hcap">↓ <span data-t="hero_dl"></span></span>
+      <span class="hval"><span class="hnum v-dl" id="hDl">—</span><span class="unit" data-t="mbps"></span></span>
+    </div>
+    <div class="sep"></div>
+    <div>
+      <span class="hcap">↑ <span data-t="hero_ul"></span></span>
+      <span class="hval"><span class="hnum v-ul" id="hUl">—</span><span class="unit" data-t="mbps"></span></span>
+    </div>
+  </div>
+
+  <div class="sec" id="secQ">
+    <div class="cap" data-t="cap_quality"></div>
+    <div class="row"><span class="rl" data-t="ping"></span>
+      <span class="rv"><span id="vPing">—</span><span class="unit" data-t="ms"></span></span></div>
+    <div class="row"><span class="rl" data-t="jitter"></span>
+      <span class="rv"><span id="vJit">—</span><span class="unit" data-t="ms"></span></span></div>
+    <div class="row"><span class="rl" data-t="loss"></span>
+      <span class="rv"><span id="vLoss">—</span><span class="unit">%</span></span></div>
+  </div>
+
+  <div class="sec" id="secC">
+    <div class="cap" data-t="cap_conn"></div>
+    <div class="row"><span class="rl">IP</span>
+      <span class="rv mono"><span class="t sel" id="vIp">—</span></span></div>
+    <div class="row"><span class="rl" data-t="net"></span>
+      <span class="rv"><span class="t sel" id="vNet">—</span></span></div>
+    <div class="row"><span class="rl" data-t="server"></span>
+      <span class="rv"><span class="t sel" id="vSrv">—</span></span></div>
+  </div>
+
+  <div class="sec">
+    <div class="cap" data-t="cap_traffic"></div>
+    <div data-traffic></div>
+  </div>
+
+  <div class="introw">
+    <span class="intlab" data-t="int_how"></span>
+    <span class="segs" data-seg="interval"></span>
+  </div>
+
+  <div class="foot">
+    <button class="fbtn" data-act="dash">
+      <span data-t="dash"></span>
+      <svg class="ic" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+        <path d="M2 8 L8 2 M3.5 2 H8 V6.5" stroke="currentColor" stroke-width="1.4"
+              stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </button>
+    <button class="fbtn" data-view="set">
+      <svg class="ic" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+        <circle cx="6" cy="6" r="2" stroke="currentColor" stroke-width="1.3"/>
+        <path d="M6 1 V2.2 M6 9.8 V11 M1 6 H2.2 M9.8 6 H11 M2.5 2.5 L3.4 3.4 M8.6 8.6 L9.5 9.5 M9.5 2.5 L8.6 3.4 M3.4 8.6 L2.5 9.5"
+              stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+      </svg>
+      <span data-t="set_title"></span>
+    </button>
+  </div>
+</div>
+
+<!-- ═══ вид: график (временный выбор) ═══ -->
+<div class="view" id="vgraph">
+  <div class="head">
+    <span class="logo" aria-hidden="true">
+      <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+        <path d="M1 8.5 L3.2 8.5 L4.6 3.5 L6.4 10 L7.8 6.5 L11 6.5"
+              stroke="#34D399" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </span>
+    <span class="name">SpeedTestTray</span>
+    <span class="badge" data-badge role="status"><span class="dot"></span><span class="bt"></span></span>
+  </div>
+
+  <div class="gnums" id="gnums">
+    <div>
+      <span class="hcap">↓ <span data-t="hero_dl"></span></span>
+      <span class="hval"><span class="gnum v-dl" id="gDl">—</span><span class="unit" data-t="mbps"></span></span>
+    </div>
+    <div class="sep"></div>
+    <div>
+      <span class="hcap">↑ <span data-t="hero_ul"></span></span>
+      <span class="hval"><span class="gnum v-ul" id="gUl">—</span><span class="unit" data-t="mbps"></span></span>
+    </div>
+  </div>
+
+  <div class="gchart" id="gchart"><div class="gempty" data-t="g_empty"></div></div>
+
+  <div class="gchips">
+    <span class="chip"><span data-t="c_ping"></span> <b id="cPing">—</b> <span data-t="ms"></span></span>
+    <span class="chip"><span data-t="c_jitter"></span> <b id="cJit">—</b> <span data-t="ms"></span></span>
+    <span class="chip"><span data-t="c_loss"></span> <b id="cLoss">—</b> %</span>
+  </div>
+  <div class="gnet sel" id="gnet"></div>
+
+  <div class="sec">
+    <div data-traffic></div>
+  </div>
+
+  <button class="btn btn-main" data-act="run" style="margin-top:10px">
+    <span class="fill" data-bar aria-hidden="true"></span>
+    <span class="beam" aria-hidden="true"></span>
+    <svg class="ic" width="10" height="12" viewBox="0 0 10 12" fill="none" aria-hidden="true">
+      <path d="M1.5 1.8 Q1.5 1 2.2 1.4 L8.6 5.4 Q9.3 6 8.6 6.6 L2.2 10.6 Q1.5 11 1.5 10.2 Z" fill="currentColor"/>
+    </svg>
+    <svg class="ok" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path d="M2.2 6.4 L4.9 9 L9.8 3.2" pathLength="1" stroke="#fff" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>
+    <span data-runtx></span>
+  </button>
+  <div class="introw">
+    <span class="intlab" data-t="int_how"></span>
+    <span class="segs" data-seg="interval"></span>
+  </div>
+  <div class="foot">
+    <button class="fbtn" data-act="dash"><span data-t="dash"></span></button>
+    <button class="fbtn" data-view="set"><span data-t="set_title"></span></button>
+  </div>
+</div>
+
+<!-- ═══ вид: настройки ═══ -->
+<div class="view" id="vset">
+  <button class="back" data-view="back">
+    <svg width="7" height="10" viewBox="0 0 7 10" fill="none" aria-hidden="true">
+      <path d="M6 1 L2 5 L6 9" stroke="currentColor" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <span data-t="set_title"></span>
+  </button>
+  <hr class="hline">
+  <div class="sgroup">
+    <div class="cap" data-t="cap_general"></div>
+    <div class="srow"><span class="rl" data-t="set_prov"></span><span class="segs" data-seg="prov"></span></div>
+    <div class="phint" id="provHint"></div>
+    <div class="srow"><span class="rl" data-t="set_lang"></span><span class="segs" data-seg="lang"></span></div>
+    <div class="srow"><span class="rl" data-t="set_style"></span><span class="segs" data-seg="style"></span></div>
+  </div>
+  <div class="sgroup">
+    <div class="cap" data-t="cap_thresh"></div>
+    <div class="srow"><span class="rl" data-t="set_dl"></span><span class="segs" data-seg="dl"></span></div>
+    <div class="srow"><span class="rl" data-t="set_ul"></span><span class="segs" data-seg="ul"></span></div>
+    <div class="srow"><span class="rl" data-t="set_bad"></span><span class="segs" data-seg="bad"></span></div>
+    <div class="srow"><span class="rl" data-t="set_good"></span><span class="segs" data-seg="good"></span></div>
+  </div>
+  <div class="sgroup">
+    <div class="cap" data-t="cap_behave"></div>
+    <div class="srow"><span class="rl" data-t="set_notif"></span><span class="segs" data-seg="notif"></span></div>
+    <div class="srow"><span class="rl" id="lAuto" data-t="set_autostart"></span>
+      <button class="sw" role="switch" aria-checked="false" aria-labelledby="lAuto" data-sw="autostart"><i></i></button></div>
+    <div class="srow"><span class="rl" id="lUpd" data-t="set_autoupd"></span>
+      <button class="sw" role="switch" aria-checked="false" aria-labelledby="lUpd" data-sw="autoupd"><i></i></button></div>
+  </div>
+  <div class="sfoot">
+    <button class="fbtn" data-act="exit">
+      <svg class="ic" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+        <path d="M6 1.2 V5.6 M3.4 2.8 A4.2 4.2 0 1 0 8.6 2.8" stroke="currentColor"
+              stroke-width="1.3" stroke-linecap="round"/>
+      </svg>
+      <span data-t="exit"></span>
+    </button>
+    <div class="shint"><span class="mono" id="ver"></span><span>·</span><span data-t="saved_hint"></span></div>
+  </div>
+</div>
+
+<script>
+'use strict';
+/* ── помощники ─────────────────────────────────────────────────────── */
+const $ = id => document.getElementById(id);
+const $$ = sel => Array.from(document.querySelectorAll(sel));
+const num = v => (typeof v === 'number' && isFinite(v)) ? v : 0;
+const t1 = v => { const n = Math.round(num(v) * 10) / 10; return n % 1 ? n.toFixed(1) : String(n); };
+const spd = v => num(v) >= 100 ? String(Math.round(num(v))) : t1(v);
+function setText(el, s){ s = String(s == null ? '' : s); if (el.textContent !== s) el.textContent = s; }
+
+/* ── мост к хосту ──────────────────────────────────────────────────── */
+const host = window.chrome && window.chrome.webview;
+/* send('lang', {s:'en'}) · send('interval', {v:15}) · send('autoupd', {b:true}) */
+function send(act, payload){
+  if (host) host.postMessage(JSON.stringify(Object.assign({ act }, payload || {})));
+}
+
+/* ── состояние ─────────────────────────────────────────────────────── */
+let S = null, L = {}, lastPush = 0, view = 'main';
+let wasChecking = false, doneTimer = 0;
+const tr = (k, fb) => (L && L[k]) || fb || '';
+
+/* сегментный переключатель: кнопки пересоздаются только при смене
+   набора подписей/значений, клики — делегированием на контейнере */
+const SEG_ACT = {
+  interval: v => send('interval', { v }),
+  dl:   v => send('dl',   { v }),
+  ul:   v => send('ul',   { v }),
+  bad:  v => send('bad',  { v }),
+  good: v => send('good', { v }),
+  notif: s => send('notif', { s }),
+  prov:  s => send('prov',  { s }),
+  lang:  s => send('lang',  { s }),
+  style: i => send('style', { b: i === 1 }),
+};
+function segRender(el, labels, vals, cur){
+  const sig = JSON.stringify([labels, vals]);
+  if (el.dataset.sig !== sig) {
+    el.dataset.sig = sig;
+    el.replaceChildren(...labels.map((lb, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.i = String(i);
+      b.textContent = lb;
+      return b;
+    }));
+  }
+  el._vals = vals;
+  el.querySelectorAll('button').forEach((b, i) => {
+    const on = vals[i] === cur;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+$$('[data-seg]').forEach(el => el.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b || !el._vals) return;
+  const v = el._vals[+b.dataset.i];
+  // отклик сразу, не дожидаясь пуша хоста
+  el.querySelectorAll('button').forEach(x => {
+    x.classList.toggle('on', x === b);
+    x.setAttribute('aria-pressed', x === b ? 'true' : 'false');
+  });
+  SEG_ACT[el.dataset.seg](v);
+}));
+
+/* тумблеры */
+$$('[data-sw]').forEach(b => b.addEventListener('click', () => {
+  const on = b.getAttribute('aria-checked') !== 'true';
+  b.setAttribute('aria-checked', on ? 'true' : 'false');
+  send(b.dataset.sw, { b: on });
+}));
+
+/* строки трафика: строятся один раз в каждом контейнере */
+function buildTraffic(box){
+  const mk = (cls, txt) => { const s = document.createElement('span'); s.className = cls; if (txt) s.textContent = txt; return s; };
+  for (const k of ['now', 'today', 'month']) {
+    const row = mk('row'); row.dataset.k = k;
+    const lab = mk('rl'); lab.dataset.t = k;
+    const val = mk('rv');
+    val.append(mk('arr a-dl', '↓'), mk('dn'), mk('arr a-ul', '↑'), mk('up'));
+    if (k === 'now') { const u = mk('unit'); u.dataset.t = 'mbps'; val.append(u); }
+    row.append(lab, val);
+    box.append(row);
+  }
+}
+$$('[data-traffic]').forEach(buildTraffic);
+
+/* ── отрисовка ─────────────────────────────────────────────────────── */
+function renderTexts(){
+  $$('[data-t]').forEach(el => setText(el, tr(el.dataset.t)));
+}
+
+function renderBadge(){
+  const st = S.status || {};
+  const lvl = st.level || 'idle';
+  const txt = tr(st.key) + (st.ts ? ' · ' + st.ts : '');
+  $$('[data-badge]').forEach(el => {
+    el.className = 'badge on b-' + lvl;
+    setText(el.querySelector('.bt'), txt);
+    el.title = st.title || '';
+  });
+}
+
+function renderRun(){
+  let label = tr('run'), frac = 0;
+  if (S.checking) {
+    const ph = tr('ph_' + S.phase);
+    const pct = Math.max(0, Math.min(100, Math.round(num(S.frac) * 100)));
+    label = ph ? ph + ' · ' + pct + ' %' : tr('checking');
+    // общий прогресс по фазам: meta, ping, download, upload, loss
+    const order = ['meta', 'ping', 'download', 'upload', 'loss'];
+    const i = order.indexOf(S.phase);
+    frac = i < 0 ? 0 : (i + num(S.frac)) / order.length;
+  }
+  // проверка только что закончилась — короткий «финиш»: галочка и кольцо
+  const finished = wasChecking && !S.checking;
+  wasChecking = !!S.checking;
+  if (finished && document.visibilityState === 'visible' && !(S.status && S.status.level === 'offline')) {
+    clearTimeout(doneTimer);
+    $$('[data-act="run"]').forEach(b => { b.classList.remove('done'); void b.offsetWidth; b.classList.add('done'); });
+    doneTimer = setTimeout(() => $$('[data-act="run"]').forEach(b => b.classList.remove('done')), 1800);
+  }
+  if (S.checking) $$('[data-act="run"]').forEach(b => b.classList.remove('done'));
+  $$('[data-act="run"]').forEach(b => {
+    b.classList.toggle('busy', !!S.checking);
+    b.setAttribute('aria-disabled', S.checking ? 'true' : 'false');
+    setText(b.querySelector('[data-runtx]'), label);
+    b.querySelector('[data-bar]').style.width = (frac * 100).toFixed(1) + '%';
+  });
+}
+
+function renderValues(){
+  const has = !!S.has;
+  const stale = has && S.status && S.status.level === 'offline';
+  const staleTitle = stale ? tr('stale') + ' · ' + (S.ts || '') : '';
+  for (const id of ['hero', 'secQ', 'secC', 'gnums']) {
+    $(id).classList.toggle('stale', stale);
+    $(id).title = staleTitle;
+  }
+  const dash = '—';
+  tickNum($('hDl'), has ? S.down : null);
+  tickNum($('hUl'), has ? S.up : null);
+  tickNum($('gDl'), has ? S.down : null);
+  tickNum($('gUl'), has ? S.up : null);
+
+  setText($('vPing'), has ? spd(S.ping) : dash);
+  setText($('vJit'), has ? t1(S.jitter) : dash);
+  setText($('vLoss'), has ? t1(S.loss) : dash);
+  $('vPing').className = S.pingLvl || '';
+  $('vLoss').className = S.lossLvl || '';
+  setText($('cPing'), has ? spd(S.ping) : dash);
+  setText($('cJit'), has ? t1(S.jitter) : dash);
+  setText($('cLoss'), has ? t1(S.loss) : dash);
+  $('cPing').className = S.pingLvl || '';
+  $('cLoss').className = S.lossLvl || '';
+
+  for (const [id, v] of [['vIp', S.ip], ['vNet', S.net], ['vSrv', S.server]]) {
+    const s = has && v ? v : dash;
+    setText($(id), s);
+    $(id).title = has && v ? v : '';
+  }
+  const gnet = has ? [S.net, S.server, S.ip].filter(Boolean).join(' · ') : '';
+  setText($('gnet'), gnet);
+  $('gnet').title = gnet;
+
+  $$('[data-traffic] .row').forEach(row => {
+    const k = row.dataset.k;
+    const dn = k === 'now' ? spd(S.nowDown) : k === 'today' ? S.dayDown : S.monDown;
+    const up = k === 'now' ? spd(S.nowUp) : k === 'today' ? S.dayUp : S.monUp;
+    setText(row.querySelector('.dn'), dn || dash);
+    setText(row.querySelector('.up'), up || dash);
+  });
+}
+
+function renderSettings(){
+  const sg = S.segs || {};
+  const seg = (k, labels, vals, cur) =>
+    $$('[data-seg="' + k + '"]').forEach(el => segRender(el, labels || [], vals || [], cur));
+  seg('interval', sg.int, sg.intVals, S.interval);
+  seg('dl', sg.dl, sg.dlVals, S.dl);
+  seg('ul', sg.ul, sg.ulVals, S.ul);
+  seg('bad', sg.bad, sg.badVals, S.bad);
+  seg('good', sg.good, sg.goodVals, S.good);
+  seg('notif', sg.notif, sg.notifVals, S.notif);
+  seg('prov', sg.prov, sg.provVals, S.prov);
+  setText($('provHint'), S.provHint || '');
+  seg('lang', sg.lang, sg.langVals, S.lang);
+  seg('style', sg.style, [0, 1], S.graph ? 1 : 0);
+  for (const [k, on] of [['autostart', S.autostart], ['autoupd', S.autoupd]])
+    $$('[data-sw="' + k + '"]').forEach(b => b.setAttribute('aria-checked', on ? 'true' : 'false'));
+  setText($('ver'), 'SpeedTestTray ' + (S.version || ''));
+}
+
+/* график по мотивам beUI line chart (variant="area"): монотонные кривые,
+   заливка-градиент, сетка с подписями, при наведении — перекрестие, точки
+   и подсказка; новые значения перетекают из старых, первый показ —
+   «проявление» слева направо. Только числа из Number попадают в разметку. */
+const reduceMotion = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+const easeOut = t => 1 - Math.pow(1 - t, 3);
+function tween(dur, step, raf){
+  if (reduceMotion.matches) { step(1); return 0; }
+  const t0 = performance.now();
+  const fr = now => {
+    const p = Math.min(1, (now - t0) / dur);
+    step(easeOut(p));
+    if (p < 1) raf.id = requestAnimationFrame(fr);
+  };
+  cancelAnimationFrame(raf.id);
+  raf.id = requestAnimationFrame(fr);
+}
+
+const cbox = $('gchart');
+cbox.insertAdjacentHTML('beforeend',
+  '<div class="gx" aria-hidden="true"></div>' +
+  '<div class="gdot gd-dl" aria-hidden="true"></div><div class="gdot gd-ul" aria-hidden="true"></div>' +
+  '<div class="gtip" aria-hidden="true"><span class="gtt"></span>' +
+  '<span class="gtr"><span class="a-dl arr">↓</span><b class="gtd"></b><span class="unit gtm"></span></span>' +
+  '<span class="gtr"><span class="a-ul arr">↑</span><b class="gtu"></b><span class="unit gtm"></span></span></div>');
+
+let chartSig = '', chartData = '', chartVals = null, chartG = null, hoverIdx = -1;
+const chartRaf = { id: 0 };
+const fx = v => v.toFixed(1);
+
+// «круглый» верх шкалы: 1, 2, 2.5, 5 × 10^k
+function niceMax(v){
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const k of [1, 2, 2.5, 5, 10]) if (k * p >= v) return k * p;
+  return 10 * p;
+}
+// монотонная кубическая кривая (Fritsch–Carlson): без выбросов за точки
+function monoPath(pts){
+  const n = pts.length;
+  if (n < 3) return pts.map((p, i) => (i ? 'L' : 'M') + fx(p[0]) + ' ' + fx(p[1])).join(' ');
+  const m = [], t = [];
+  for (let i = 0; i < n - 1; i++) m[i] = (pts[i + 1][1] - pts[i][1]) / (pts[i + 1][0] - pts[i][0]);
+  t[0] = m[0]; t[n - 1] = m[n - 2];
+  for (let i = 1; i < n - 1; i++) t[i] = m[i - 1] * m[i] <= 0 ? 0 : (m[i - 1] + m[i]) / 2;
+  for (let i = 0; i < n - 1; i++) {
+    if (m[i] === 0) { t[i] = 0; t[i + 1] = 0; continue; }
+    const a = t[i] / m[i], b = t[i + 1] / m[i], q = a * a + b * b;
+    if (q > 9) { const k = 3 / Math.sqrt(q); t[i] = k * a * m[i]; t[i + 1] = k * b * m[i]; }
+  }
+  let d = 'M' + fx(pts[0][0]) + ' ' + fx(pts[0][1]);
+  for (let i = 0; i < n - 1; i++) {
+    const dx = (pts[i + 1][0] - pts[i][0]) / 3;
+    d += ' C' + fx(pts[i][0] + dx) + ' ' + fx(pts[i][1] + t[i] * dx) + ' ' +
+      fx(pts[i + 1][0] - dx) + ' ' + fx(pts[i + 1][1] - t[i + 1] * dx) + ' ' +
+      fx(pts[i + 1][0]) + ' ' + fx(pts[i + 1][1]);
+  }
+  return d;
+}
+function chartGeom(vals, w, h){
+  // справа — поле под подписи шкалы, чтобы последняя точка их не задевала
+  const padX = 12, padR = 34, top = 20, bot = 10, n = vals.length;
+  const max = niceMax(Math.max(1, ...vals.map(v => Math.max(v[0], v[1]))) * 1.08);
+  return {
+    padX, padR, n, max, base: h - bot,
+    x: i => padX + i * (w - padX - padR) / (n - 1),
+    y: v => top + (1 - v / max) * (h - top - bot),
+  };
+}
+function drawChart(vals, reveal){
+  const old = cbox.querySelector('svg');
+  if (old) old.remove();
+  chartG = null;
+  if (!vals) return;
+  const w = cbox.clientWidth, h = cbox.clientHeight, g = chartG = chartGeom(vals, w, h);
+  const line = k => monoPath(vals.map((v, i) => [g.x(i), g.y(v[k])]));
+  const area = k => line(k) + ' L' + fx(g.x(g.n - 1)) + ' ' + g.base + ' L' + fx(g.x(0)) + ' ' + g.base + ' Z';
+  let grid = '';
+  for (const f of [1, 0.5]) {
+    const v = g.max * f, yy = fx(g.y(v));
+    grid += '<line class="ggrid" x1="0" x2="' + (w - g.padR + 4) + '" y1="' + yy + '" y2="' + yy + '"/>' +
+      '<text class="glab" x="' + (w - 6) + '" y="' + fx(g.y(v) + 4) + '" text-anchor="end">' +
+      (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + '</text>';
+  }
+  const lx = fx(g.x(g.n - 1)), last = vals[g.n - 1];
+  const dot = (k, c) => '<circle class="ghalo" cx="' + lx + '" cy="' + fx(g.y(last[k])) + '" r="3" fill="' + c + '"/>' +
+    '<circle cx="' + lx + '" cy="' + fx(g.y(last[k])) + '" r="3" fill="' + c + '" stroke="#22252B" stroke-width="2"/>';
+  cbox.insertAdjacentHTML('beforeend',
+    '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '" aria-hidden="true">' +
+    '<defs>' +
+    '<linearGradient id="gaD" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34D399" stop-opacity=".26"/>' +
+    '<stop offset="1" stop-color="#34D399" stop-opacity="0"/></linearGradient>' +
+    '<linearGradient id="gaU" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#60A5FA" stop-opacity=".14"/>' +
+    '<stop offset="1" stop-color="#60A5FA" stop-opacity="0"/></linearGradient>' +
+    '<linearGradient id="gfade" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fff" stop-opacity="0"/>' +
+    '<stop offset=".05" stop-color="#fff"/><stop offset="1" stop-color="#fff"/></linearGradient>' +
+    '<mask id="gmask"><rect width="' + w + '" height="' + h + '" fill="url(#gfade)"/></mask>' +
+    '<clipPath id="gclip"><rect width="' + fx(w * reveal) + '" height="' + h + '"/></clipPath>' +
+    '</defs>' + grid +
+    '<g clip-path="url(#gclip)"><g mask="url(#gmask)">' +
+    '<path d="' + area(1) + '" fill="url(#gaU)"/>' +
+    '<path d="' + area(0) + '" fill="url(#gaD)"/>' +
+    '<path d="' + line(1) + '" fill="none" stroke="#60A5FA" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity=".9"/>' +
+    '<path d="' + line(0) + '" fill="none" stroke="#34D399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '</g></g>' +
+    (reveal >= 1 ? dot(1, '#60A5FA') + dot(0, '#34D399') : '') +
+    '</svg>');
+  if (hoverIdx >= 0) showTip(hoverIdx);
+}
+function renderChart(){
+  const ser = ((S && S.series) || []).map(p => [num(p[0]), num(p[1])]);
+  const w = cbox.clientWidth, h = cbox.clientHeight;
+  const data = JSON.stringify(ser), sig = data + '|' + w + 'x' + h;
+  if (sig === chartSig || !w || !h) return;
+  const sameData = data === chartData;
+  chartSig = sig; chartData = data;
+  cbox.querySelector('.gempty').style.display = ser.length < 2 ? '' : 'none';
+  if (ser.length < 2) { cancelAnimationFrame(chartRaf.id); chartVals = null; hideTip(); drawChart(null); return; }
+  const from = chartVals;
+  if (sameData) { chartVals = ser; drawChart(ser, 1); return; }        // только размер
+  if (from && from.length === ser.length) {                           // перетекание значений
+    tween(650, p => {
+      chartVals = ser.map((v, i) => [from[i][0] + (v[0] - from[i][0]) * p, from[i][1] + (v[1] - from[i][1]) * p]);
+      drawChart(chartVals, 1);
+    }, chartRaf);
+  } else {                                                            // проявление слева направо
+    chartVals = ser;
+    tween(750, p => drawChart(ser, p), chartRaf);
+  }
+}
+
+/* подсказка: перекрестие, точки на линиях и карточка справа от точки
+   (у правого края — слева) */
+function showTip(i){
+  const g = chartG, ser = (S && S.series) || [];
+  if (!g || !chartVals || i < 0 || i >= g.n || i >= ser.length) return;
+  hoverIdx = i;
+  const px = g.x(i), w = cbox.clientWidth, h = cbox.clientHeight;
+  const yd = g.y(chartVals[i][0]), yu = g.y(chartVals[i][1]);
+  cbox.querySelector('.gx').style.left = fx(px) + 'px';
+  const dd = cbox.querySelector('.gd-dl'), du = cbox.querySelector('.gd-ul');
+  dd.style.left = du.style.left = fx(px) + 'px';
+  dd.style.top = fx(yd) + 'px'; du.style.top = fx(yu) + 'px';
+  const tip = cbox.querySelector('.gtip');
+  const t = ((S.seriesT || [])[i]) || '';
+  setText(tip.querySelector('.gtt'), t);
+  tip.querySelector('.gtt').style.display = t ? '' : 'none';
+  setText(tip.querySelector('.gtd'), spd(ser[i][0]));
+  setText(tip.querySelector('.gtu'), spd(ser[i][1]));
+  tip.querySelectorAll('.gtm').forEach(el => setText(el, tr('mbps')));
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  let left = px + 14;
+  if (left + tw > w - 6) left = px - 14 - tw;
+  const top = Math.max(6, Math.min(h - th - 6, Math.min(yd, yu) - th / 2));
+  tip.style.left = fx(Math.max(6, left)) + 'px';
+  tip.style.top = fx(top) + 'px';
+  cbox.classList.add('hov');
+}
+function hideTip(){ hoverIdx = -1; cbox.classList.remove('hov'); }
+cbox.addEventListener('pointermove', e => {
+  const g = chartG;
+  if (!g) return;
+  const r = cbox.getBoundingClientRect();
+  const step = (r.width - g.padX - g.padR) / (g.n - 1);
+  const i = Math.max(0, Math.min(g.n - 1, Math.round((e.clientX - r.left - g.padX) / step)));
+  if (i !== hoverIdx || !cbox.classList.contains('hov')) showTip(i);
+});
+cbox.addEventListener('pointerleave', hideTip);
+
+/* счётчик: число «докручивается» от прошлого значения к новому */
+function tickNum(el, v){
+  if (v == null) { cancelAnimationFrame((el._raf || {}).id); el._v = null; setText(el, '—'); return; }
+  const to = num(v), from = el._v;
+  el._v = to;
+  if (from == null || from === to) { setText(el, spd(to)); return; }
+  el._raf = el._raf || { id: 0 };
+  tween(700, p => setText(el, spd(from + (to - from) * p)), el._raf);
+}
+
+if (window.ResizeObserver) new ResizeObserver(() => { if (S) renderChart(); }).observe($('gchart'));
+
+/* главный рендер: только тексты, классы и атрибуты */
+function apply(st){
+  if (!st || typeof st !== 'object') return;
+  S = st;
+  L = st.strings || {};
+  document.documentElement.lang = st.lang || 'ru';
+  renderTexts();
+  renderBadge();
+  renderRun();
+  renderValues();
+  renderSettings();
+  if (view === 'graph') renderChart();
+  // вид панели сменили в настройках — главный вид при возврате другой
+  if (view !== 'set') setView(st.graph ? 'graph' : 'main', false);
+}
+
+/* ── виды: неактивные — inert (Tab и экранный диктор их не видят) ───── */
+function setView(v, focus){
+  if (v === view && focus === false) return;
+  view = v;
+  for (const [id, on] of [['vmain', v === 'main'], ['vgraph', v === 'graph'], ['vset', v === 'set']]) {
+    const el = $(id);
+    el.classList.toggle('on', on);
+    el.inert = !on;
+  }
+  if (v === 'graph') requestAnimationFrame(renderChart);
+  if (focus !== false) {
+    const first = $(v === 'set' ? 'vset' : v === 'graph' ? 'vgraph' : 'vmain').querySelector('button');
+    if (first) first.focus({ preventScroll: true });
+  }
+}
+const homeView = () => (S && S.graph ? 'graph' : 'main');
+setView('main', false);
+$('vgraph').inert = true; $('vset').inert = true;
+
+/* ── события ───────────────────────────────────────────────────────── */
+document.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.act === 'run') {
+    if (S && S.checking) return;
+    // волна от точки нажатия (с клавиатуры — из центра)
+    const r = b.getBoundingClientRect(), rip = document.createElement('span');
+    rip.className = 'rip';
+    rip.style.left = (e.clientX ? e.clientX - r.left : r.width / 2) + 'px';
+    rip.style.top = (e.clientY ? e.clientY - r.top : r.height / 2) + 'px';
+    rip.addEventListener('animationend', () => rip.remove());
+    b.appendChild(rip);
+    if (reduceMotion.matches) setTimeout(() => rip.remove(), 0);
+    send('run');
+    return;
+  }
+  if (b.dataset.act) { send(b.dataset.act); return; }
+  if (b.dataset.view === 'set') setView('set');
+  else if (b.dataset.view === 'back') setView(homeView());
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (view === 'set') setView(homeView());
+  else send('hide');
+});
+
+/* ── данные ────────────────────────────────────────────────────────── */
+// панель скрыли — «финиш» не должен остаться на кнопке до следующего показа
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(doneTimer);
+  $$('[data-act="run"]').forEach(b => b.classList.remove('done'));
+});
+window.__tpState = st => { lastPush = Date.now(); apply(st); };
+
+async function poll(){
+  try {
+    const r = await fetch('/api/tray/state', { cache: 'no-store' });
+    if (r.ok) apply(await r.json());
+  } catch (e) { /* сервер занят/недоступен — сохранить последний кадр */ }
+}
+if (host) {
+  poll();
+  // страховка на случай, если пуш хоста не дошёл; скрытая панель не опрашивает
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && Date.now() - lastPush > 3000) poll();
+  }, 1000);
+} else {
+  // демо-режим для предпросмотра в браузере: правдоподобная сеть
+  apply({
+    has: true, checking: false, phase: '', frac: 0,
+    status: { level: 'ok', key: 'st_ok', ts: '14:32' },
+    down: 61.9, up: 72.9, ping: 12.4, jitter: 1.8, loss: 0, pingLvl: '', lossLvl: '',
+    ip: '84.17.42.107', net: 'Interhive OU', server: 'Vilnius (VNO)', ts: '14:32:05',
+    nowDown: 0.4, nowUp: 0.7, dayDown: '1.96 ГБ', dayUp: '324.2 МБ',
+    monDown: '38.37 ГБ', monUp: '6.43 ГБ',
+    interval: 10, bad: 10, good: 50,
+    dl: 25, ul: 10, notif: 'all', lang: 'ru', autostart: true, autoupd: true,
+    prov: 'mlab', provHint: 'Тест по времени (10 с), объёмы не используются. Результаты с IP-адресом публикуются как открытые данные',
+    graph: false, series: [[48.2, 40.1], [55.9, 44.6], [52.3, 47.2], [61.9, 50.8], [58.2, 52.1], [66.4, 49.6],
+      [63.4, 51.3], [70.8, 55.9], [64.1, 53.2], [61.3, 51.6]],
+    seriesT: ['12:42', '12:52', '13:02', '13:12', '13:22', '13:32', '13:42', '13:52', '14:02', '14:12'],
+    version: 'demo',
+    strings: {
+      run: 'Проверить сейчас', checking: 'Идёт проверка…', dash: 'Открыть дашборд', exit: 'Выход',
+      int_how: 'Проверять каждые', saved_hint: 'всё сохраняется сразу', st_ok: 'в норме',
+      cap_quality: 'Качество канала', cap_conn: 'Подключение', cap_traffic: 'Трафик',
+      cap_general: 'Общее', cap_thresh: 'Пороги уведомлений', cap_behave: 'Поведение',
+      ping: 'Пинг', jitter: 'Джиттер', loss: 'Потери', net: 'Сеть', server: 'Сервер',
+      hero_dl: 'Скачивание', hero_ul: 'Отдача', c_ping: 'пинг', c_jitter: 'джиттер', c_loss: 'потери',
+      g_empty: 'график появится после первых замеров', now: 'Сейчас', today: 'Сегодня', month: 'За месяц',
+      mbps: 'Мбит/с', ms: 'мс', ph_download: 'Загрузка', ph_upload: 'Отдача', ph_ping: 'Пинг', set_title: 'Настройки', set_lang: 'Язык', set_style: 'Вид панели',
+      set_dl: 'Загрузка, МБ', set_ul: 'Отдача, МБ', set_bad: 'Плохо ниже', set_good: 'Хорошо выше',
+      set_notif: 'Уведомления', set_autostart: 'Автозапуск', set_autoupd: 'Обновления',
+      set_prov: 'Сервис замера',
+    },
+    segs: {
+      int: ['1 м', '5 м', '10 м', '15 м', '30 м', '1 ч'], intVals: [1, 5, 10, 15, 30, 60],
+      dl: ['5', '10', '25', '50', '100'], dlVals: [5, 10, 25, 50, 100],
+      ul: ['2', '5', '10', '25', '50'], ulVals: [2, 5, 10, 25, 50],
+      bad: ['3', '5', '10', '15', '25'], badVals: [3, 5, 10, 15, 25],
+      good: ['25', '50', '100', '250', '500'], goodVals: [25, 50, 100, 250, 500],
+      notif: ['все', 'событ.', 'нет'], notifVals: ['all', 'problems', 'off'],
+      prov: ['Cloudflare', 'M-Lab', 'LibreSpeed'], provVals: ['cloudflare', 'mlab', 'librespeed'],
+      lang: ['RU', 'EN'], langVals: ['ru', 'en'], style: ['Список', 'График'],
+    },
+  });
+  // предпросмотр видов: tray.html#set, tray.html#graph
+  if (location.hash.startsWith('#graph')) apply(Object.assign({}, S, { graph: true }));
+  // #graph-tip — подсказка графика, #busy — идёт проверка, #done — финиш
+  if (location.hash === '#graph-tip') setTimeout(() => showTip(6), 900);
+  if (location.hash === '#busy' || location.hash === '#done') {
+    apply(Object.assign({}, S, { checking: true, phase: 'download', frac: 0.45 }));
+    if (location.hash === '#done') setTimeout(() => apply(Object.assign({}, S, { checking: false })), 50);
+  }
+  if (location.hash === '#set') setView('set');
+}
+</script>
+</body>
+</html>

@@ -27,6 +27,7 @@ var userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (K
 // Result — итог одной проверки (аналог сводки на speed.cloudflare.net).
 type Result struct {
 	Timestamp    time.Time
+	Provider     string // сервис замера: cloudflare / mlab / librespeed
 	DownloadMbps float64
 	UploadMbps   float64
 	PingMs       float64 // пинг без нагрузки (TTFB)
@@ -38,11 +39,11 @@ type Result struct {
 	IPVersion    string // IPv4 / IPv6
 	Network      string // провайдер (asOrganization)
 	ASN          int
-	ServerCity   string // город сервера Cloudflare
+	ServerCity   string // город сервера замера
 	Colo         string // IATA-код точки присутствия
 	HTTPProtocol string // например HTTP/2
 	Truncated    bool   // тест обрезан по таймауту, скорость посчитана по факту
-	RateLimited  bool   // Cloudflare ответил 429 (слишком часто проверяем)
+	RateLimited  bool   // сервис ответил 429 (слишком часто проверяем)
 	Err          string // непусто — проверка не удалась
 }
 
@@ -63,6 +64,29 @@ type meta struct {
 	} `json:"colo"`
 }
 
+// httpEP — HTTP-сервис замера: где брать пробы задержки, данные для
+// загрузки и куда отправлять отдачу. Cloudflare и LibreSpeed устроены
+// одинаково (GET с размером, POST в «пустой» обработчик), отличаются адресами.
+type httpEP struct {
+	name    string               // имя для сообщений об ошибках
+	ping    func() string        // пустой ответ — проба TTFB
+	down    func(n int64) string // ответ из n байт (или чуть больше)
+	up      func() string        // POST, тело отбрасывается
+	loss    func() string        // мелкий запрос для оценки потерь
+	chunk   int64                // наибольший запрос загрузки
+	upChunk int64                // наибольший запрос отдачи (0 — одним запросом)
+}
+
+// cfEP — эндпоинты speed.cloudflare.com.
+var cfEP = &httpEP{
+	name:  "Cloudflare",
+	ping:  func() string { return baseURL + "/__down?bytes=0" },
+	down:  func(n int64) string { return baseURL + "/__down?bytes=" + fmt.Sprint(n) },
+	up:    func() string { return baseURL + "/__up" },
+	loss:  func() string { return baseURL + "/__down?bytes=10&r=" + randomSuffix() },
+	chunk: downloadChunk,
+}
+
 func newHTTPClient() *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
@@ -75,26 +99,49 @@ func newHTTPClient() *http.Client {
 	}
 }
 
-// RunCheck выполняет полную проверку в порядке: meta → пинг/джиттер →
-// загрузка (с пингом под нагрузкой) → отдача → потери.
+// runCheckBudget — общий срок всей проверки. У этапов есть свои таймауты,
+// но проба пинга без них могла висеть вечно на зависшем сервере волонтёра;
+// по истечении бюджета незавершённая проверка превращается в ошибку.
+const runCheckBudget = 5 * time.Minute
+
+// RunCheck выполняет полную проверку выбранным сервисом в порядке:
+// сведения о подключении → пинг/джиттер → загрузка (с пингом под
+// нагрузкой) → отдача → потери.
 func RunCheck(cfg *Config, progress ProgressFn) *Result {
-	res := &Result{Timestamp: time.Now()}
-	client := newHTTPClient()
-	if tr, ok := client.Transport.(*http.Transport); ok {
-		defer tr.CloseIdleConnections()
+	prov := cfg.Provider
+	if !validProvider(prov) {
+		prov = provCloudflare
 	}
-	ctx := context.Background()
+	res := &Result{Timestamp: time.Now(), Provider: prov}
 	pg := func(phase string, frac float64) {
 		if progress != nil {
 			progress(phase, frac)
 		}
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), runCheckBudget)
+	defer cancel()
+	switch prov {
+	case provMLab:
+		runMLab(ctx, cfg, res, pg)
+	case provLibre:
+		client := newHTTPClient()
+		defer client.CloseIdleConnections()
+		runLibre(ctx, client, cfg, res, pg)
+	default:
+		client := newHTTPClient()
+		defer client.CloseIdleConnections()
+		runCloudflare(ctx, client, cfg, res, pg)
+	}
+	return res
+}
 
+// runCloudflare — проверка через speed.cloudflare.com.
+func runCloudflare(ctx context.Context, client *http.Client, cfg *Config, res *Result, pg ProgressFn) {
 	pg("meta", 0)
 	m, err := fetchMeta(ctx, client)
 	if err != nil {
-		res.Err = fmt.Sprintf(T("err_no_conn"), err)
-		return res
+		res.Err = fmt.Sprintf(T("err_no_conn"), "speed.cloudflare.com", err)
+		return
 	}
 	pg("meta", 1)
 	res.ClientIP = m.ClientIP
@@ -106,30 +153,41 @@ func RunCheck(cfg *Config, progress ProgressFn) *Result {
 		res.ServerCity = coloCity(m.Colo.IATA)
 	}
 	res.HTTPProtocol = m.HTTPProtocol
-	if ip := net.ParseIP(m.ClientIP); ip != nil {
-		if ip.To4() != nil {
-			res.IPVersion = "IPv4"
-		} else {
-			res.IPVersion = "IPv6"
-		}
-	}
+	res.IPVersion = ipVersion(m.ClientIP)
+	runHTTPPhases(ctx, client, cfEP, cfg, res, pg)
+}
 
+// runHTTPPhases — общие этапы HTTP-сервиса после сведений о подключении.
+func runHTTPPhases(ctx context.Context, client *http.Client, ep *httpEP, cfg *Config, res *Result, pg ProgressFn) {
+	probe := func(ctx context.Context) (float64, error) { return probeTTFBAt(ctx, client, ep.ping()) }
 	// Пинг без нагрузки и джиттер (первая проба — прогрев, не считаем).
-	if err := measureLatency(ctx, client, cfg.LatencyProbes, res, pg); err != nil {
+	if err := measureLatency(ctx, probe, cfg.LatencyProbes, res, pg); err != nil {
 		res.Err = err.Error()
-		return res
+		return
 	}
+	if err := measureDownload(ctx, client, ep, cfg, res, pg); err != nil {
+		res.Err = err.Error()
+		return
+	}
+	if err := measureUpload(ctx, client, ep, cfg, res, pg); err != nil {
+		res.Err = err.Error()
+		return
+	}
+	res.LossPct = measureLoss(ctx, cfg.LossProbes, pg, func(ctx context.Context) lossOutcome {
+		return httpLossProbe(ctx, client, ep.loss())
+	})
+}
 
-	if err := measureDownload(ctx, client, cfg, res, pg); err != nil {
-		res.Err = err.Error()
-		return res
+// ipVersion — «IPv4» / «IPv6» по адресу клиента ("" — не разобрать).
+func ipVersion(s string) string {
+	ip := net.ParseIP(s)
+	switch {
+	case ip == nil:
+		return ""
+	case ip.To4() != nil:
+		return "IPv4"
 	}
-	if err := measureUpload(ctx, client, cfg, res, pg); err != nil {
-		res.Err = err.Error()
-		return res
-	}
-	res.LossPct = measureLoss(ctx, client, cfg.LossProbes, pg)
-	return res
+	return "IPv6"
 }
 
 func fetchMeta(ctx context.Context, c *http.Client) (*meta, error) {
@@ -160,9 +218,14 @@ func fetchMeta(ctx context.Context, c *http.Client) (*meta, error) {
 	return &m, nil
 }
 
-// probeTTFB возвращает время до первого байта ответа на запрос ?bytes=0, мс.
+// probeTTFB — проба TTFB к Cloudflare (её же использует анализатор сети).
 func probeTTFB(ctx context.Context, c *http.Client) (float64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/__down?bytes=0", nil)
+	return probeTTFBAt(ctx, c, cfEP.ping())
+}
+
+// probeTTFBAt возвращает время до первого байта ответа на GET u, мс.
+func probeTTFBAt(ctx context.Context, c *http.Client, u string) (float64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -178,20 +241,34 @@ func probeTTFB(ctx context.Context, c *http.Client) (float64, error) {
 		return 0, err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
+	// любой ответ, даже 4xx, — пройденный круг: 429 при пробе не должен
+	// прятать ограничение, его увидит загрузка и включит паузу
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 	if first.IsZero() {
 		first = time.Now()
 	}
 	return float64(first.Sub(start).Microseconds()) / 1000, nil
 }
 
-func measureLatency(ctx context.Context, c *http.Client, probes int, res *Result, pg ProgressFn) error {
-	if _, err := probeTTFB(ctx, c); err != nil { // прогрев соединения
+// probeFn — одна проба задержки, мс.
+type probeFn func(ctx context.Context) (float64, error)
+
+// latencyProbeTimeout — срок одной пробы пинга: сервер волонтёра может
+// принять соединение и молчать; без срока проба висела бы вечно.
+const latencyProbeTimeout = 10 * time.Second
+
+func measureLatency(ctx context.Context, probe probeFn, probes int, res *Result, pg ProgressFn) error {
+	pctx, cancel := context.WithTimeout(ctx, latencyProbeTimeout)
+	if _, err := probe(pctx); err != nil { // прогрев соединения
+		cancel()
 		return fmt.Errorf(T("err_ping"), err)
 	}
+	cancel()
 	samples := make([]float64, 0, probes)
 	for i := 0; i < probes; i++ {
-		v, err := probeTTFB(ctx, c)
+		pctx, cancel := context.WithTimeout(ctx, latencyProbeTimeout)
+		v, err := probe(pctx)
+		cancel()
 		if err == nil {
 			samples = append(samples, v)
 		}
@@ -200,7 +277,17 @@ func measureLatency(ctx context.Context, c *http.Client, probes int, res *Result
 	if len(samples) < 2 {
 		return errors.New(T("err_ping_all"))
 	}
-	var sum, jitter float64
+	res.PingMs, res.JitterMs = latencyStats(samples)
+	return nil
+}
+
+// latencyStats — средняя задержка и джиттер (среднее изменение между
+// соседними пробами). Нужно хотя бы две пробы.
+func latencyStats(samples []float64) (avg, jitter float64) {
+	if len(samples) == 0 {
+		return 0, 0
+	}
+	var sum float64
 	for i, v := range samples {
 		sum += v
 		if i > 0 {
@@ -211,24 +298,44 @@ func measureLatency(ctx context.Context, c *http.Client, probes int, res *Result
 			jitter += d
 		}
 	}
-	res.PingMs = sum / float64(len(samples))
-	res.JitterMs = jitter / float64(len(samples)-1)
-	return nil
+	avg = sum / float64(len(samples))
+	if len(samples) > 1 {
+		jitter /= float64(len(samples) - 1)
+	}
+	return avg, jitter
 }
 
-// probeWhileRunning шлёт TTFB-пробы, пока не закроют stop; сам закрывает out.
+// probeWhileRunning шлёт TTFB-пробы к Cloudflare, пока не закроют stop
+// (анализатор сети); сам закрывает out.
 func probeWhileRunning(ctx context.Context, c *http.Client, stop <-chan struct{}, out chan<- float64) {
+	probeLoop(ctx, func(ctx context.Context) (float64, error) { return probeTTFB(ctx, c) }, 0, stop, out)
+}
+
+// probeLoop шлёт пробы probe, пока не закроют stop, с паузой gap между
+// ними; сам закрывает out.
+func probeLoop(ctx context.Context, probe probeFn, gap time.Duration, stop <-chan struct{}, out chan<- float64) {
 	defer close(out)
 	for {
 		select {
 		case <-stop:
 			return
+		case <-ctx.Done():
+			return
 		default:
 		}
-		if v, err := probeTTFB(ctx, c); err == nil {
+		if v, err := probe(ctx); err == nil {
 			select {
 			case out <- v:
 			default:
+			}
+		}
+		if gap > 0 {
+			select {
+			case <-stop:
+				return
+			case <-ctx.Done():
+				return
+			case <-time.After(gap):
 			}
 		}
 	}
@@ -253,14 +360,14 @@ func avgChan(ch chan float64) float64 {
 // так же устроен и сам speed.cloudflare.net.
 const downloadChunk = int64(25) << 20
 
-// measureDownload качает download_mb из __down и меряет скорость; заодно
+// measureDownload качает download_mb и меряет скорость; заодно
 // параллельные пробы дают пинг под нагрузкой. Если этап сорвался по
 // таймауту, почти ничего не получив (медленный старт), — одна повторная
 // попытка с новым запасом времени.
-func measureDownload(ctx context.Context, c *http.Client, cfg *Config, res *Result, pg ProgressFn) error {
+func measureDownload(ctx context.Context, c *http.Client, ep *httpEP, cfg *Config, res *Result, pg ProgressFn) error {
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
-		err = downloadAttempt(ctx, c, cfg, res, pg)
+		err = downloadAttempt(ctx, c, ep, cfg, res, pg)
 		if err == nil || !errors.Is(err, context.DeadlineExceeded) {
 			return err
 		}
@@ -268,14 +375,14 @@ func measureDownload(ctx context.Context, c *http.Client, cfg *Config, res *Resu
 	return err
 }
 
-func downloadAttempt(ctx context.Context, c *http.Client, cfg *Config, res *Result, pg ProgressFn) error {
+func downloadAttempt(ctx context.Context, c *http.Client, ep *httpEP, cfg *Config, res *Result, pg ProgressFn) error {
 	n := int64(cfg.DownloadMB) << 20
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.TimeoutSec)*time.Second)
 	defer cancel()
 
 	stop := make(chan struct{})
 	loaded := make(chan float64, 64)
-	go probeWhileRunning(ctx, c, stop, loaded)
+	go probeLoop(ctx, func(ctx context.Context) (float64, error) { return probeTTFBAt(ctx, c, ep.ping()) }, 0, stop, loaded)
 	defer func() {
 		close(stop)
 		res.PingDownMs = avgChan(loaded)
@@ -287,11 +394,10 @@ func downloadAttempt(ctx context.Context, c *http.Client, cfg *Config, res *Resu
 	buf := make([]byte, 64*1024)
 	for total < n && readErr == nil {
 		want := n - total
-		if want > downloadChunk {
-			want = downloadChunk
+		if ep.chunk > 0 && want > ep.chunk {
+			want = ep.chunk
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-			baseURL+"/__down?bytes="+fmt.Sprint(want), nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep.down(want), nil)
 		if err != nil {
 			return err
 		}
@@ -314,15 +420,17 @@ func downloadAttempt(ctx context.Context, c *http.Client, cfg *Config, res *Resu
 			if code == http.StatusTooManyRequests {
 				res.RateLimited = true
 			}
-			return fmt.Errorf(T("err_dl_http"), code)
+			return fmt.Errorf(T("err_dl_http"), code, ep.name)
 		}
 		pg("download", float64(total)/float64(n))
+		got := int64(0)
 		for {
 			k, rerr := resp.Body.Read(buf)
 			total += int64(k)
+			got += int64(k)
 			if total-lastMark >= 256<<10 || rerr != nil { // прогресс каждые ~256 КБ
 				lastMark = total
-				pg("download", float64(total)/float64(n))
+				pg("download", min(1, float64(total)/float64(n)))
 			}
 			if rerr != nil {
 				if rerr != io.EOF { // EOF — нормальное завершение куска
@@ -332,6 +440,9 @@ func downloadAttempt(ctx context.Context, c *http.Client, cfg *Config, res *Resu
 			}
 		}
 		resp.Body.Close()
+		if got == 0 && readErr == nil { // пустой ответ — дальше крутиться бессмысленно
+			break
+		}
 	}
 	pg("download", 1)
 
@@ -363,36 +474,44 @@ func (cr *countReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// measureUpload отправляет upload_mb случайных байт в __up; параллельные
+// minUpChunk — ниже этого размера кусок отдачи не уменьшаем: если сервер
+// отклоняет и такой, эндпоинт отдачи нерабочий (413 превратится в ошибку).
+const minUpChunk = 1 << 18
+
+// measureUpload отправляет upload_mb случайных байт (кусками по
+// ep.upChunk, если сервис не принимает большие запросы); параллельные
 // пробы дают пинг под нагрузкой отдачи.
-func measureUpload(ctx context.Context, c *http.Client, cfg *Config, res *Result, pg ProgressFn) error {
+func measureUpload(ctx context.Context, c *http.Client, ep *httpEP, cfg *Config, res *Result, pg ProgressFn) error {
 	n := int64(cfg.UploadMB) << 20
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.TimeoutSec)*time.Second)
 	defer cancel()
 
-	payload := make([]byte, n)
+	chunk := n
+	if ep.upChunk > 0 && chunk > ep.upChunk {
+		chunk = ep.upChunk
+	}
+	payload := make([]byte, chunk)
 	if _, err := rand.Read(payload); err != nil {
 		return fmt.Errorf(T("err_ul"), err)
 	}
 
 	stop := make(chan struct{})
 	loaded := make(chan float64, 64)
-	go probeWhileRunning(ctx, c, stop, loaded)
+	go probeLoop(ctx, func(ctx context.Context) (float64, error) { return probeTTFBAt(ctx, c, ep.ping()) }, 0, stop, loaded)
 
-	cr := &countReader{r: bytes.NewReader(payload)}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/__up", cr)
-	if err != nil {
-		close(stop)
-		avgChan(loaded)
-		return err
+	var done atomic.Int64 // байты завершённых кусков
+	var cur atomic.Pointer[countReader]
+	sent := func() int64 {
+		s := done.Load()
+		if cr := cur.Load(); cr != nil {
+			s += cr.read.Load()
+		}
+		return s
 	}
-	req.ContentLength = n
-	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("User-Agent", userAgent)
 
 	pg("upload", 0)
 	pollStop := make(chan struct{})
-	go func() { // прогресс отдаи — опрос счётчика прочитанных байт
+	go func() { // прогресс отдачи — опрос счётчика прочитанных байт
 		t := time.NewTicker(200 * time.Millisecond)
 		defer t.Stop()
 		for {
@@ -400,50 +519,115 @@ func measureUpload(ctx context.Context, c *http.Client, cfg *Config, res *Result
 			case <-pollStop:
 				return
 			case <-t.C:
-				pg("upload", float64(cr.read.Load())/float64(n))
+				pg("upload", min(1, float64(sent())/float64(n)))
 			}
 		}
 	}()
 
 	start := time.Now()
-	resp, err := c.Do(req) // возвращается, когда тело отправлено и пришёл ответ
+	var upErr error
+	for done.Load() < n {
+		k := min(chunk, n-done.Load())
+		cr := &countReader{r: bytes.NewReader(payload[:k])}
+		cur.Store(cr)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep.up(), cr)
+		if err != nil {
+			upErr = err
+			break
+		}
+		req.ContentLength = k
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.Header.Set("User-Agent", userAgent)
+		resp, err := c.Do(req) // возвращается, когда тело отправлено и пришёл ответ
+		if err != nil {
+			upErr = err
+			break
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusTooManyRequests {
+			res.RateLimited = true
+		}
+		if resp.StatusCode == http.StatusRequestEntityTooLarge && chunk > minUpChunk {
+			// сервер волонтёра не принимает такие куски (лимит PHP на POST),
+			// уменьшаем вдвое и пробуем снова; содержимое — случайное
+			chunk /= 2
+			continue
+		}
+		if resp.StatusCode >= 400 {
+			upErr = &httpStatusErr{resp.StatusCode}
+			break
+		}
+		cur.Store(nil)
+		done.Add(k)
+	}
 	elapsed := time.Since(start)
+	total := sent()
 	close(pollStop)
 	pg("upload", 1)
 	close(stop)
 	res.PingUpMs = avgChan(loaded)
-	if err != nil {
+
+	var se *httpStatusErr
+	switch {
+	case upErr == nil:
+	case errors.As(upErr, &se):
+		return fmt.Errorf(T("err_ul_http"), se.code, ep.name)
+	case errors.Is(upErr, context.DeadlineExceeded) && total >= 5<<20:
 		// Таймаут при большом объёме — не ошибка: считаем скорость по
 		// фактически отправленному и помечаем тест как обрезанный
 		// (так же, как у загрузки). Порог 5 МБ отсекает «ничего не успели».
-		if errors.Is(err, context.DeadlineExceeded) && cr.read.Load() >= 5<<20 {
-			res.Truncated = true
-			res.UploadMbps = mbps(cr.read.Load(), elapsed)
-			return nil
-		}
-		return fmt.Errorf(T("err_ul"), err)
+		res.Truncated = true
+		res.UploadMbps = mbps(total, elapsed)
+		return nil
+	default:
+		return fmt.Errorf(T("err_ul"), upErr)
 	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode >= 400 {
-		code := resp.StatusCode
-		resp.Body.Close()
-		if code == http.StatusTooManyRequests {
-			res.RateLimited = true
-		}
-		return fmt.Errorf(T("err_ul_http"), code)
+	if total < n/2 { // отправили меньше половины — не измерение
+		return fmt.Errorf(T("err_ul_short"), total, n)
 	}
-	resp.Body.Close()
-
-	if cr.read.Load() < n/2 { // отправили меньше половины — не измерение
-		return fmt.Errorf(T("err_ul_short"), cr.read.Load(), n)
-	}
-	res.UploadMbps = mbps(cr.read.Load(), elapsed)
+	res.UploadMbps = mbps(total, elapsed)
 	return nil
 }
 
-// measureLoss оценивает долю потерь: probes мелких параллельных запросов
-// (пачками по 10), ошибка/HTTP>=400 считается потерей. 0 — выключено.
-func measureLoss(ctx context.Context, c *http.Client, probes int, pg ProgressFn) float64 {
+// httpStatusErr — сервис ответил кодом ошибки.
+type httpStatusErr struct{ code int }
+
+func (e *httpStatusErr) Error() string { return fmt.Sprintf("HTTP %d", e.code) }
+
+// lossOutcome — итог одной пробы потерь.
+type lossOutcome int
+
+const (
+	lossOK   lossOutcome = iota // ответ дошёл
+	lossFail                    // нет ответа — потеря
+	lossSkip                    // не считается (ограничение сервиса, 429)
+)
+
+// httpLossProbe — мелкий GET: любой HTTP-ответ, даже 4xx/5xx, значит, что
+// запрос и ответ дошли — это не потеря. 429 («слишком часто») —
+// ограничение сервиса, а не сбой сети: такие пробы не считаем вовсе.
+func httpLossProbe(ctx context.Context, c *http.Client, u string) lossOutcome {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return lossFail
+	}
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := c.Do(req)
+	if err != nil {
+		return lossFail
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return lossSkip
+	}
+	return lossOK
+}
+
+// measureLoss оценивает долю потерь: probes мелких параллельных проб
+// (пачками по 10). 0 — выключено.
+func measureLoss(ctx context.Context, probes int, pg ProgressFn, probe func(ctx context.Context) lossOutcome) float64 {
 	if probes <= 0 {
 		return 0
 	}
@@ -463,24 +647,11 @@ func measureLoss(ctx context.Context, c *http.Client, probes int, pg ProgressFn)
 			defer func() { <-sem }()
 			pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
-			req, err := http.NewRequestWithContext(pctx, http.MethodGet,
-				baseURL+"/__down?bytes=10&r="+randomSuffix(), nil)
-			if err != nil {
-				fail.Add(1)
-				return
-			}
-			req.Header.Set("User-Agent", userAgent)
-			resp, err := c.Do(req)
-			if err != nil {
-				fail.Add(1)
-				return
-			}
-			_, _ = io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode >= 400 {
-				fail.Add(1)
-			} else {
+			switch probe(pctx) {
+			case lossOK:
 				ok.Add(1)
+			case lossFail:
+				fail.Add(1)
 			}
 		}()
 	}
@@ -551,4 +722,14 @@ func coloCity(iata string) string {
 		return city
 	}
 	return iata
+}
+
+// coloCityKnown — город по IATA-коду, если он есть в таблице.
+func coloCityKnown(iata string) (string, bool) {
+	table := coloCities
+	if Lang() == LangEn {
+		table = coloCitiesEn
+	}
+	city, ok := table[iata]
+	return city, ok
 }
