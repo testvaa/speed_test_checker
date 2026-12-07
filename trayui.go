@@ -67,21 +67,26 @@ type TrayUI struct {
 	menuNotifP *systray.MenuItem
 	mTraffic   *systray.MenuItem
 	mZones     *systray.MenuItem
+	menuProv   map[string]*systray.MenuItem // сервис замера
+	menuProvP  *systray.MenuItem
 
 	// обновления: строка версии, проверка, тумблер, перезапуск
-	mUpdCheck *systray.MenuItem
-	mUpdAuto  *systray.MenuItem
-	mUpdApply *systray.MenuItem
+	mUpdCheck  *systray.MenuItem
+	mUpdAuto   *systray.MenuItem
+	mUpdApply  *systray.MenuItem
 	mAutoStart *systray.MenuItem // «запускать при старте Windows» (только Windows)
-	last      *Result
+	last       *Result           // последний результат; под stateMu
 
 	// реестр заголовков для смены языка без пересборки меню
 	retitles []retitle
 
 	// состояние монитора трафика + признак «идёт проверка»
-	stateMu  sync.Mutex
-	net      NetSnapshot
-	checking bool
+	stateMu   sync.Mutex
+	net       NetSnapshot
+	checking  bool
+	phase     string  // фаза текущей проверки (meta/ping/download/upload/loss)
+	phaseFrac float64 // доля фазы 0..1
+	lastOK    *Result // последний удачный замер (панель показывает его при ошибке)
 
 	// пауза автопроверок после 429 (пункт в блоке последнего теста)
 	pauseItem *systray.MenuItem
@@ -99,17 +104,19 @@ type TrayUI struct {
 	pgMu   sync.Mutex
 	pgLast time.Time
 
-	onRunNow      func()
-	onInterval    func(min int)
-	onDownloadMB  func(mb int)
-	onUploadMB    func(mb int)
-	onLimits      func(bad, good float64)
-	onNotifyMode  func(mode string)
-	onLang        func(lang string)
-	onCheckUpd    func()
-	onAutoUpd     func(bool)
-	onAutoStart   func(bool)
-	onApplyUpd    func()
+	onRunNow     func()
+	onInterval   func(min int)
+	onDownloadMB func(mb int)
+	onUploadMB   func(mb int)
+	onLimits     func(bad, good float64)
+	onNotifyMode func(mode string)
+	onLang       func(lang string)
+	onCheckUpd   func()
+	onAutoUpd    func(bool)
+	onAutoStart  func(bool)
+	onApplyUpd   func()
+	onStyle      func(graph bool) // вид панели: список/график (временный выбор)
+	onProvider   func(id string)  // сервис замера (ставит main.go до build)
 }
 
 // retitle — пункт меню с функцией-заголовком: при смене языка refreshLang
@@ -134,17 +141,18 @@ func (u *TrayUI) refreshLang() {
 			r.item.SetTooltip(r.tip())
 		}
 	}
+	trayPanelRepaint() // панель перерисовывается на новом языке
 	u.updateTraffic()
 	u.stateMu.Lock()
-	net, checking := u.net, u.checking
+	net, checking, last := u.net, u.checking, u.last
 	u.stateMu.Unlock()
 	u.updateNet(net)
 	if checking {
 		systray.SetTooltip(T("tray_checking"))
 		return
 	}
-	if u.last != nil {
-		u.apply(u.last)
+	if last != nil {
+		u.apply(last)
 	}
 	systray.SetTooltip(u.tooltipText())
 }
@@ -166,6 +174,7 @@ func newTrayUI(cfg *Config, cfgPath string,
 	onDownloadMB func(int), onUploadMB func(int), onLimits func(bad, good float64),
 	onNotifyMode func(string), onLang func(string),
 	onCheckUpd func(), onAutoUpd func(bool), onAutoStart func(bool), onApplyUpd func(),
+	onStyle func(graph bool),
 ) *TrayUI {
 	return &TrayUI{
 		cfg:          cfg,
@@ -181,6 +190,7 @@ func newTrayUI(cfg *Config, cfgPath string,
 		onAutoUpd:    onAutoUpd,
 		onAutoStart:  onAutoStart,
 		onApplyUpd:   onApplyUpd,
+		onStyle:      onStyle,
 	}
 }
 
@@ -254,7 +264,7 @@ func (u *TrayUI) build() {
 	for _, m := range intervalChoices {
 		choice := m
 		item := sub.AddSubMenuItemCheckbox(
-			T("tray_every_min", choice), "", choice == u.cfg.IntervalMin)
+			T("tray_every_min", choice), "", choice == u.cfg.Snapshot().IntervalMin)
 		u.reg(item, func() string { return T("tray_every_min", choice) }, nil)
 		u.menuInt[choice] = item
 		go func() {
@@ -277,6 +287,91 @@ func (u *TrayUI) build() {
 			systray.Quit()
 		}
 	}()
+
+	// Панель-виджет по левому клику (правый — системное меню как раньше):
+	// своя отрисовка (traypanel_windows.go), живые данные раз в секунду.
+	systray.SetOnTapped(func() { trayPanelToggle() })
+	trayPanelSetProvider(u.panelData)
+	trayPanelSetActions(trayPanelActions{
+		onRun: func() {
+			if u.onRunNow != nil {
+				u.onRunNow()
+			}
+		},
+		onDash: func() {
+			if u.dashURL != "" {
+				openBrowser(u.dashURL)
+			}
+		},
+		onQuit:     func() { systray.Quit() },
+		onInterval: u.onInterval,
+		onDL:       u.onDownloadMB,
+		onUL:       u.onUploadMB,
+		onBad: func(v float64) {
+			if u.onLimits != nil {
+				u.onLimits(v, u.cfg.Snapshot().GoodMbps)
+			}
+		},
+		onGood: func(v float64) {
+			if u.onLimits != nil {
+				u.onLimits(u.cfg.Snapshot().BadMbps, v)
+			}
+		},
+		onNotif:     u.onNotifyMode,
+		onLang:      u.onLang,
+		onAutoStart: u.onAutoStart,
+		onAutoUpd:   u.onAutoUpd,
+		onStyle:     u.onStyle,
+		onProv:      u.onProvider,
+	})
+}
+
+// panelData — снимок для панели трея: настройки (под cfgMu), живой
+// трафик, фаза проверки и последний результат (под stateMu).
+func (u *TrayUI) panelData() trayPanelData {
+	c := u.cfg.Snapshot()
+	u.stateMu.Lock()
+	net, checking, last := u.net, u.checking, u.last
+	phase, frac := u.phase, u.phaseFrac
+	lastOK := u.lastOK
+	u.stateMu.Unlock()
+	d := trayPanelData{
+		Checking: checking,
+		Phase:    phase, Frac: frac,
+		Graph:   c.PanelGraph,
+		NowDown: net.DownMbps, NowUp: net.UpMbps,
+		DayDown: net.DayDown, DayUp: net.DayUp,
+		MonDown: net.MonDown, MonUp: net.MonUp,
+		Interval:  c.IntervalMin,
+		Bad:       c.BadMbps,
+		Good:      c.GoodMbps,
+		DL:        c.DownloadMB,
+		UL:        c.UploadMB,
+		Notif:     c.NotifyMode,
+		Prov:      c.Provider,
+		Lang:      c.Lang,
+		AutoStart: c.AutoStartEnabled(),
+		AutoUpd:   c.AutoUpdateEnabled(),
+	}
+	// последний удачный замер показываем всегда (при ошибке — приглушённо),
+	// сама ошибка — отдельным статусом «нет сети»
+	if lastOK != nil {
+		d.Has = true
+		d.Down, d.Up = lastOK.DownloadMbps, lastOK.UploadMbps
+		d.Ping, d.Jitter, d.Loss = lastOK.PingMs, lastOK.JitterMs, lastOK.LossPct
+		d.IP = lastOK.ClientIP
+		d.Net = lastOK.Network
+		d.Server = strings.TrimSpace(lastOK.ServerCity)
+		if lastOK.Colo != "" {
+			d.Server = strings.TrimSpace(d.Server + " (" + lastOK.Colo + ")")
+		}
+		d.TS = lastOK.Timestamp.Format("15:04:05")
+	}
+	if last != nil && last.Err != "" {
+		d.Err = last.Err
+		d.ErrTS = last.Timestamp.Format("15:04")
+	}
+	return d
 }
 
 // line — информационная строка меню по ключу таблицы локализации.
@@ -301,14 +396,34 @@ func (u *TrayUI) buildSettings() {
 	setRoot := systray.AddMenuItem(T("tray_settings"), T("tray_settings_tip"))
 	u.reg(setRoot, func() string { return T("tray_settings") }, func() string { return T("tray_settings_tip") })
 
+	// Сервис замера: имена собственные, при смене языка меняется только ярлык.
+	u.menuProv = map[string]*systray.MenuItem{}
+	provTitle := func() string { return T("tray_prov", providerName(u.cfg.Snapshot().Provider)) }
+	u.menuProvP = setRoot.AddSubMenuItem(provTitle(), T("tray_prov_tip"))
+	u.reg(u.menuProvP, provTitle, func() string { return T("tray_prov_tip") })
+	for _, id := range providerIDs {
+		choice := id
+		item := u.menuProvP.AddSubMenuItemCheckbox(providerName(choice), T(providerHintKey(choice)),
+			choice == u.cfg.Snapshot().Provider)
+		u.reg(item, func() string { return providerName(choice) }, func() string { return T(providerHintKey(choice)) })
+		u.menuProv[choice] = item
+		go func() {
+			for range item.ClickedCh {
+				if u.onProvider != nil {
+					u.onProvider(choice)
+				}
+			}
+		}()
+	}
+
 	u.mTraffic = setRoot.AddSubMenuItem(u.trafficTitle(), "")
 	u.reg(u.mTraffic, u.trafficTitle, nil)
 
-	u.menuDLP = setRoot.AddSubMenuItem(T("tray_dl_vol", u.cfg.DownloadMB), "")
-	u.reg(u.menuDLP, func() string { return T("tray_dl_vol", u.cfg.DownloadMB) }, nil)
+	u.menuDLP = setRoot.AddSubMenuItem(T("tray_dl_vol", u.cfg.Snapshot().DownloadMB), "")
+	u.reg(u.menuDLP, func() string { return T("tray_dl_vol", u.cfg.Snapshot().DownloadMB) }, nil)
 	for _, v := range downloadChoices {
 		choice := v
-		item := u.menuDLP.AddSubMenuItemCheckbox(T("tray_mb", choice), "", choice == u.cfg.DownloadMB)
+		item := u.menuDLP.AddSubMenuItemCheckbox(T("tray_mb", choice), "", choice == u.cfg.Snapshot().DownloadMB)
 		u.reg(item, func() string { return T("tray_mb", choice) }, nil)
 		u.menuDL[choice] = item
 		go func() {
@@ -320,11 +435,11 @@ func (u *TrayUI) buildSettings() {
 		}()
 	}
 
-	u.menuULP = setRoot.AddSubMenuItem(T("tray_ul_vol", u.cfg.UploadMB), "")
-	u.reg(u.menuULP, func() string { return T("tray_ul_vol", u.cfg.UploadMB) }, nil)
+	u.menuULP = setRoot.AddSubMenuItem(T("tray_ul_vol", u.cfg.Snapshot().UploadMB), "")
+	u.reg(u.menuULP, func() string { return T("tray_ul_vol", u.cfg.Snapshot().UploadMB) }, nil)
 	for _, v := range uploadChoices {
 		choice := v
-		item := u.menuULP.AddSubMenuItemCheckbox(T("tray_mb", choice), "", choice == u.cfg.UploadMB)
+		item := u.menuULP.AddSubMenuItemCheckbox(T("tray_mb", choice), "", choice == u.cfg.Snapshot().UploadMB)
 		u.reg(item, func() string { return T("tray_mb", choice) }, nil)
 		u.menuUL[choice] = item
 		go func() {
@@ -340,33 +455,33 @@ func (u *TrayUI) buildSettings() {
 	u.mZones = setRoot.AddSubMenuItem(u.zonesTitle(), "")
 	u.reg(u.mZones, u.zonesTitle, nil)
 
-	u.menuBadP = setRoot.AddSubMenuItem(T("tray_bad_below", u.cfg.BadMbps), "")
-	u.reg(u.menuBadP, func() string { return T("tray_bad_below", u.cfg.BadMbps) }, nil)
+	u.menuBadP = setRoot.AddSubMenuItem(T("tray_bad_below", u.cfg.Snapshot().BadMbps), "")
+	u.reg(u.menuBadP, func() string { return T("tray_bad_below", u.cfg.Snapshot().BadMbps) }, nil)
 	for _, v := range badChoices {
 		choice := v
-		item := u.menuBadP.AddSubMenuItemCheckbox(T("tray_mbps", choice), "", choice == u.cfg.BadMbps)
+		item := u.menuBadP.AddSubMenuItemCheckbox(T("tray_mbps", choice), "", choice == u.cfg.Snapshot().BadMbps)
 		u.reg(item, func() string { return T("tray_mbps", choice) }, nil)
 		u.menuBad[choice] = item
 		go func() {
 			for range item.ClickedCh {
 				if u.onLimits != nil {
-					u.onLimits(choice, u.cfg.GoodMbps)
+					u.onLimits(choice, u.cfg.Snapshot().GoodMbps)
 				}
 			}
 		}()
 	}
 
-	u.menuGoodP = setRoot.AddSubMenuItem(T("tray_good_above", u.cfg.GoodMbps), "")
-	u.reg(u.menuGoodP, func() string { return T("tray_good_above", u.cfg.GoodMbps) }, nil)
+	u.menuGoodP = setRoot.AddSubMenuItem(T("tray_good_above", u.cfg.Snapshot().GoodMbps), "")
+	u.reg(u.menuGoodP, func() string { return T("tray_good_above", u.cfg.Snapshot().GoodMbps) }, nil)
 	for _, v := range goodChoices {
 		choice := v
-		item := u.menuGoodP.AddSubMenuItemCheckbox(T("tray_mbps", choice), "", choice == u.cfg.GoodMbps)
+		item := u.menuGoodP.AddSubMenuItemCheckbox(T("tray_mbps", choice), "", choice == u.cfg.Snapshot().GoodMbps)
 		u.reg(item, func() string { return T("tray_mbps", choice) }, nil)
 		u.menuGood[choice] = item
 		go func() {
 			for range item.ClickedCh {
 				if u.onLimits != nil {
-					u.onLimits(u.cfg.BadMbps, choice)
+					u.onLimits(u.cfg.Snapshot().BadMbps, choice)
 				}
 			}
 		}()
@@ -395,11 +510,11 @@ func (u *TrayUI) buildSettings() {
 
 	// Режим уведомлений о завершении проверок.
 	u.menuNotif = map[string]*systray.MenuItem{}
-	u.menuNotifP = setRoot.AddSubMenuItem(T("tray_notif", notifyLabel(u.cfg.NotifyMode)), "")
-	u.reg(u.menuNotifP, func() string { return T("tray_notif", notifyLabel(u.cfg.NotifyMode)) }, nil)
+	u.menuNotifP = setRoot.AddSubMenuItem(T("tray_notif", notifyLabel(u.cfg.Snapshot().NotifyMode)), "")
+	u.reg(u.menuNotifP, func() string { return T("tray_notif", notifyLabel(u.cfg.Snapshot().NotifyMode)) }, nil)
 	for _, mode := range []string{"all", "problems", "off"} {
 		choice := mode
-		item := u.menuNotifP.AddSubMenuItemCheckbox(notifyLabel(choice), "", choice == u.cfg.NotifyMode)
+		item := u.menuNotifP.AddSubMenuItemCheckbox(notifyLabel(choice), "", choice == u.cfg.Snapshot().NotifyMode)
 		u.reg(item, func() string { return notifyLabel(choice) }, nil)
 		u.menuNotif[choice] = item
 		go func() {
@@ -432,24 +547,24 @@ func (u *TrayUI) buildSettings() {
 		}
 	}()
 
-	u.mUpdAuto = setRoot.AddSubMenuItemCheckbox(T("tray_upd_auto"), "", u.cfg.AutoUpdateEnabled())
+	u.mUpdAuto = setRoot.AddSubMenuItemCheckbox(T("tray_upd_auto"), "", u.cfg.Snapshot().AutoUpdateEnabled())
 	u.reg(u.mUpdAuto, func() string { return T("tray_upd_auto") }, nil)
 	go func() {
 		for range u.mUpdAuto.ClickedCh {
 			if u.onAutoUpd != nil {
-				u.onAutoUpd(!u.cfg.AutoUpdateEnabled())
+				u.onAutoUpd(!u.cfg.Snapshot().AutoUpdateEnabled())
 			}
 		}
 	}()
 
 	// Автозапуск при старте Windows: только на Windows (пункт в HKCU Run).
 	if runtime.GOOS == "windows" {
-		u.mAutoStart = setRoot.AddSubMenuItemCheckbox(T("tray_autostart"), "", u.cfg.AutoStartEnabled())
+		u.mAutoStart = setRoot.AddSubMenuItemCheckbox(T("tray_autostart"), "", u.cfg.Snapshot().AutoStartEnabled())
 		u.reg(u.mAutoStart, func() string { return T("tray_autostart") }, nil)
 		go func() {
 			for range u.mAutoStart.ClickedCh {
 				if u.onAutoStart != nil {
-					u.onAutoStart(!u.cfg.AutoStartEnabled())
+					u.onAutoStart(!u.cfg.Snapshot().AutoStartEnabled())
 				}
 			}
 		}()
@@ -527,9 +642,27 @@ func (u *TrayUI) notifyModeChanged(mode string) {
 	u.menuNotifP.SetTitle(T("tray_notif", notifyLabel(mode)))
 }
 
-// trafficTitle — примерный трафик одной проверки (объёмы + пробы).
+// trafficTitle — примерный трафик одной проверки (объёмы + пробы). У M-Lab
+// тест по времени, объём зависит от скорости канала.
 func (u *TrayUI) trafficTitle() string {
-	return T("tray_traffic_per_check", u.cfg.DownloadMB+u.cfg.UploadMB+1)
+	c := u.cfg.Snapshot()
+	if c.Provider == provMLab {
+		return T("tray_traffic_mlab")
+	}
+	return T("tray_traffic_per_check", c.DownloadMB+c.UploadMB+1)
+}
+
+// providerChanged перекладывает галочку сервиса замера.
+func (u *TrayUI) providerChanged(id string) {
+	for p, item := range u.menuProv {
+		if p == id {
+			item.Check()
+		} else {
+			item.Uncheck()
+		}
+	}
+	u.menuProvP.SetTitle(T("tray_prov", providerName(id)))
+	u.updateTraffic()
 }
 
 func (u *TrayUI) updateTraffic() {
@@ -564,7 +697,7 @@ func (u *TrayUI) uploadMBChanged(mb int) {
 
 // zonesTitle — строка-подсказка с текущими зонами оценки.
 func (u *TrayUI) zonesTitle() string {
-	return T("tray_zones", u.cfg.BadMbps, u.cfg.BadMbps, u.cfg.GoodMbps, u.cfg.GoodMbps)
+	return T("tray_zones", u.cfg.Snapshot().BadMbps, u.cfg.Snapshot().BadMbps, u.cfg.Snapshot().GoodMbps, u.cfg.Snapshot().GoodMbps)
 }
 
 // limitsChanged обновляет меню зон и перекрашивает иконку по новым границам.
@@ -586,8 +719,11 @@ func (u *TrayUI) limitsChanged(bad, good float64) {
 	u.menuBadP.SetTitle(T("tray_bad_below", bad))
 	u.menuGoodP.SetTitle(T("tray_good_above", good))
 	u.mZones.SetTitle(u.zonesTitle())
-	if u.last != nil {
-		u.apply(u.last)
+	u.stateMu.Lock()
+	last := u.last
+	u.stateMu.Unlock()
+	if last != nil {
+		u.apply(last)
 	}
 }
 
@@ -628,7 +764,9 @@ func (u *TrayUI) SetRatePause(pause bool, next time.Time) {
 func (u *TrayUI) setChecking(v bool) {
 	u.stateMu.Lock()
 	u.checking = v
+	u.phase, u.phaseFrac = "", 0
 	u.stateMu.Unlock()
+	trayPanelRepaint()
 	if v {
 		u.menuRun.Disable()
 		systray.SetTooltip(T("tray_checking"))
@@ -657,19 +795,19 @@ func (u *TrayUI) updateNet(s NetSnapshot) {
 // tooltipText — сводный tooltip: живые скорости + последний тест.
 func (u *TrayUI) tooltipText() string {
 	u.stateMu.Lock()
-	s := u.net
+	s, last := u.net, u.last
 	u.stateMu.Unlock()
 	tip := fmt.Sprintf(T("tray_tip_base"),
 		s.DownMbps, s.UpMbps, fmtBytes(s.DayDown), fmtBytes(s.DayUp))
-	if u.last == nil {
+	if last == nil {
 		return tip
 	}
-	ts := u.last.Timestamp.Format("15:04")
-	if u.last.Err != "" {
+	ts := last.Timestamp.Format("15:04")
+	if last.Err != "" {
 		return tip + fmt.Sprintf(T("tray_tip_err"), ts)
 	}
 	return tip + fmt.Sprintf(T("tray_tip_ok"),
-		u.last.DownloadMbps, u.last.UploadMbps, u.last.PingMs, ts)
+		last.DownloadMbps, last.UploadMbps, last.PingMs, ts)
 }
 
 // animate гоняет кадры свипа стрелки, пока не закроют animStop.
@@ -710,6 +848,9 @@ func (u *TrayUI) stopAnim() {
 
 // updateProgress показывает ход проверки в tooltip (троттлинг ~4 раза/с).
 func (u *TrayUI) updateProgress(phase string, frac float64) {
+	u.stateMu.Lock()
+	u.phase, u.phaseFrac = phase, frac
+	u.stateMu.Unlock()
 	u.pgMu.Lock()
 	if frac < 1 && time.Since(u.pgLast) < 250*time.Millisecond {
 		u.pgMu.Unlock()
@@ -753,7 +894,13 @@ func (u *TrayUI) intervalChanged(min int) {
 
 // apply выводит результат проверки в тултип, меню и цвет иконки.
 func (u *TrayUI) apply(res *Result) {
+	u.stateMu.Lock()
 	u.last = res
+	if res.Err == "" {
+		u.lastOK = res
+	}
+	u.stateMu.Unlock()
+	cfg := u.cfg.Snapshot()
 	ts := res.Timestamp.Format("15:04:05")
 
 	if res.Err != "" {
@@ -767,16 +914,9 @@ func (u *TrayUI) apply(res *Result) {
 		return
 	}
 
-	// Цвет иконки по зонам: зелёный ≥ good, жёлтый ≥ bad, красный ниже bad.
-	icon := "ok"
-	switch {
-	case res.DownloadMbps >= u.cfg.GoodMbps:
-		icon = "ok"
-	case res.DownloadMbps >= u.cfg.BadMbps:
-		icon = "warn"
-	default:
-		icon = "bad"
-	}
+	// Цвет иконки — тот же расчёт, что у бейджа панели (qualityLevel):
+	// скорость по зонам bad/good, плюс пинг и потери.
+	icon, _ := qualityLevel(res.DownloadMbps, res.PingMs, res.LossPct, cfg.BadMbps, cfg.GoodMbps)
 	systray.SetIcon(iconBytes(icon))
 	systray.SetTooltip(u.tooltipText())
 
@@ -786,8 +926,20 @@ func (u *TrayUI) apply(res *Result) {
 	u.setLine("jitter", T("tray_line_jitter"), res.JitterMs)
 	u.setLine("loss", T("tray_line_loss"), res.LossPct)
 	u.setLine("ip", T("tray_line_ip"), res.ClientIP, res.IPVersion)
-	u.setLine("net", T("tray_line_net"), res.Network, res.ASN)
-	u.setLine("server", T("tray_line_server"), res.ServerCity, res.Colo)
+	// M-Lab не сообщает провайдера, LibreSpeed — не всегда номер AS
+	switch {
+	case res.Network == "":
+		u.setLine("net", "%s", T("tray_net"))
+	case res.ASN == 0:
+		u.setLine("net", T("tray_line_net0"), res.Network)
+	default:
+		u.setLine("net", T("tray_line_net"), res.Network, res.ASN)
+	}
+	if res.Colo == "" {
+		u.setLine("server", T("tray_line_server0"), res.ServerCity)
+	} else {
+		u.setLine("server", T("tray_line_server"), res.ServerCity, res.Colo)
+	}
 	u.setLine("time", T("tray_line_time"), ts)
 }
 
@@ -811,6 +963,8 @@ func truncate(s string, n int) string {
 // зона, разово до восстановления; "off" — ничего.
 type notifier struct {
 	lowNotified bool
+	dashURL     string             // клик по тосту и кнопка открывают дашборд
+	series      func() []tpGraphPt // последние замеры для мини-графика
 }
 
 func (n *notifier) apply(res *Result, cfg *Config) {
@@ -824,37 +978,112 @@ func (n *notifier) apply(res *Result, cfg *Config) {
 	}
 }
 
-// toastAlways: уведомление после каждой проверки, с цветной иконкой зоны.
-func (n *notifier) toastAlways(res *Result, cfg *Config) {
-	if res.Err != "" {
-		pushToast(T("toast_fail"), truncate(res.Err, 200), "bad")
-		return
-	}
-	title, icon := T("toast_good"), "ok"
-	switch {
-	case res.DownloadMbps < cfg.BadMbps:
-		title, icon = T("toast_bad"), "bad"
-	case res.DownloadMbps < cfg.GoodMbps:
-		title, icon = T("toast_norm"), "warn"
-	}
-	pushToast(title, fmt.Sprintf(T("toast_body"),
-		res.DownloadMbps, res.UploadMbps, res.PingMs, res.JitterMs, res.LossPct), icon)
+// toastTitleKey — заголовок тоста по ключу общего статуса (тот же расчёт,
+// что у иконки трея и бейджа панели: скорость, пинг, потери).
+var toastTitleKey = map[string]string{
+	"st_ok":   "toast_good",
+	"st_slow": "toast_norm",
+	"st_bad":  "toast_bad",
+	"st_ping": "toast_ping",
+	"st_loss": "toast_loss",
 }
 
-// toastProblems: только ошибки и «плохая» зона, повтор после восстановления.
+// toastLevelIcon — иконка тоста по уровню статуса.
+func toastLevelIcon(level string) string {
+	switch level {
+	case lvlBad:
+		return "bad"
+	case lvlWarn:
+		return "warn"
+	}
+	return "ok"
+}
+
+// toastNum — скорость как в панели: от 100 — без дробной части.
+func toastNum(v float64) string {
+	if v >= 100 {
+		return fmt.Sprintf("%.0f", v)
+	}
+	return fmt.Sprintf("%.1f", v)
+}
+
+// toastAttrib — мелкая подпись: сеть · город сервера · время замера.
+func toastAttrib(res *Result) string {
+	var parts []string
+	for _, p := range []string{res.Network, res.ServerCity} {
+		if p = strings.TrimSpace(p); p != "" {
+			parts = append(parts, p)
+		}
+	}
+	ts := res.Timestamp
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+	return strings.Join(append(parts, ts.Format("15:04")), " · ")
+}
+
+// resultToast — тост с результатом: статус в заголовке, четыре показателя
+// колонками, мини-график последних замеров, кнопка «Открыть дашборд».
+// Штатный результат — без звука, проблема — со звуком.
+func (n *notifier) resultToast(res *Result, cfg *Config) toastSpec {
+	level, key := qualityLevel(res.DownloadMbps, res.PingMs, res.LossPct, cfg.BadMbps, cfg.GoodMbps)
+	t := toastSpec{
+		Title:    T(toastTitleKey[key]),
+		IconName: toastLevelIcon(level),
+		Cols: []toastCol{
+			{toastNum(res.DownloadMbps), T("toast_c_down")},
+			{toastNum(res.UploadMbps), T("toast_c_up")},
+			{fmt.Sprintf("%.0f", res.PingMs), T("toast_c_ping")},
+			{fmt.Sprintf("%.1f", res.LossPct), T("toast_c_loss")},
+		},
+		Attrib: toastAttrib(res),
+		Launch: n.dashURL,
+		Button: T("toast_btn_dash"),
+		Silent: level == lvlOK,
+	}
+	if n.series != nil {
+		t.Image = sparkFile(n.series())
+	}
+	return t
+}
+
+// errorToast — проверка не удалась: текст ошибки и время.
+func (n *notifier) errorToast(res *Result) toastSpec {
+	return toastSpec{
+		Title:    T("toast_fail"),
+		Lines:    [2]string{truncate(res.Err, 200)},
+		IconName: "bad",
+		Attrib:   time.Now().Format("15:04"),
+		Launch:   n.dashURL,
+		Button:   T("toast_btn_dash"),
+	}
+}
+
+// toastAlways: уведомление после каждой проверки.
+func (n *notifier) toastAlways(res *Result, cfg *Config) {
+	if res.Err != "" {
+		pushToastSpec(n.errorToast(res))
+		return
+	}
+	pushToastSpec(n.resultToast(res, cfg))
+}
+
+// toastProblems: только ошибки и «плохая» скорость, повтор после восстановления.
 func (n *notifier) toastProblems(res *Result, cfg *Config) {
 	if res.Err != "" {
 		if !n.lowNotified {
 			n.lowNotified = true
-			pushToast(T("toast_fail"), truncate(res.Err, 200), "bad")
+			pushToastSpec(n.errorToast(res))
 		}
 		return
 	}
 	if res.DownloadMbps < cfg.BadMbps {
 		if !n.lowNotified {
 			n.lowNotified = true
-			pushToast(T("toast_bad"),
-				fmt.Sprintf(T("toast_bad_body"), res.DownloadMbps, cfg.BadMbps), "bad")
+			t := n.resultToast(res, cfg)
+			t.Title, t.IconName, t.Silent = T("toast_bad"), "bad", false
+			t.Lines[0] = fmt.Sprintf(T("toast_bad_body"), res.DownloadMbps, cfg.BadMbps)
+			pushToastSpec(t)
 		}
 		return
 	}

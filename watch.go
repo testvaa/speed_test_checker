@@ -239,9 +239,7 @@ func (w *WatchMon) Save() {
 	if err != nil {
 		return
 	}
-	tmp := w.path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
-		return
+	if err := writeFileAtomic(w.path, append(data, '\n'), 0o644); err != nil {
+		appLogf("watch: %v", err)
 	}
-	_ = os.Rename(tmp, w.path)
 }

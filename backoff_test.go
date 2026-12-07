@@ -18,6 +18,7 @@ func TestBackoffMinutes(t *testing.T) {
 		{10, 100, 90}, //
 		{180, 3, 240}, // 180×9=1620, но потолок — 4 часа
 		{30, 2, 180},  // 30×6 без потолка
+		{600, 1, 600}, // интервал больше потолка — пауза не короче интервала
 	}
 	for _, c := range cases {
 		if got := backoffMinutes(c.intervalMin, c.strikes); got != c.want {

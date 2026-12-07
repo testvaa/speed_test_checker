@@ -660,15 +660,15 @@ func spawnRestarter(exe string) error {
 		bat := exe + ".restart.cmd"
 		script := "@echo off\r\n" +
 			"ping -n 4 127.0.0.1 >nul\r\n" + // ~3 с: старый процесс освобождает порт
-			"start \"\" \"" + exe + "\"\r\n" +
-			"del \"%~f0\"\r\n" // самоудаление; на случай сбоя — cleanupUpdateFiles
+			"start \"\" \"" + exe + "\" -restarted\r\n" + // -restarted: ждать выхода старого
+			"del\"%~f0\"\r\n" // самоудаление; на случай сбоя — cleanupUpdateFiles
 		if err := os.WriteFile(bat, []byte(script), 0o644); err != nil {
 			return err
 		}
 		hideUpdateFile(bat) // мелькнёт на секунду в папке — пусть будет скрыт
 		cmd = exec.Command(bat) // CreateProcess сам запускает .cmd через cmd.exe
 	} else {
-		script := fmt.Sprintf(`sleep 3; exec "%s"`, exe)
+		script := fmt.Sprintf(`sleep 3; exec "%s" -restarted`, exe)
 		cmd = exec.Command("sh", "-c", script)
 	}
 	cmd.SysProcAttr = hideConsoleSysProcAttr()

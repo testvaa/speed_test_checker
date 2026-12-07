@@ -9,8 +9,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/shirou/gopsutil/v4/net"
 )
 
 // TrafficStore — накопленные объёмы трафика (в байтах) по дням и месяцам.
@@ -46,11 +44,65 @@ type NetMon struct {
 	upMbps   float64
 }
 
-// sample — дельта трафика за один опрос.
+// sample — дельта трафика за один опрос: байты за интервал dt,
+// закончившийся в момент t.
 type sample struct {
 	t        time.Time
+	dt       time.Duration
 	down, up int64
 }
+
+// windowSpeed — средняя скорость по окну, Мбит/с: сумма байт делится на
+// сумму длительностей самих интервалов (а не на «от первого до последнего
+// опроса» — тот отрезок не включает интервал первой выборки и завышал
+// скорость вплоть до двух раз).
+func windowSpeed(win []sample) (down, up float64) {
+	var bd, bu int64
+	var dt time.Duration
+	for _, s := range win {
+		bd += s.down
+		bu += s.up
+		dt += s.dt
+	}
+	sec := dt.Seconds()
+	if sec <= 0 {
+		return 0, 0
+	}
+	return float64(bd) * 8 / sec / 1e6, float64(bu) * 8 / sec / 1e6
+}
+
+// isLoopbackName — локальная петля не считается интернет-трафиком:
+// Windows — «Loopback Pseudo-Interface 1», Linux — «lo», macOS — «lo0».
+func isLoopbackName(name string) bool {
+	return strings.Contains(name, "Loopback") || name == "lo" || name == "lo0"
+}
+
+// ifRowCounted — считать ли строку MIB_IF_ROW2 интернет-трафиком:
+// физический адаптер (HardwareInterface), не фильтр-драйвер поверх него
+// (FilterInterface — дублирует счётчики), в состоянии Up, типа Ethernet,
+// Wi-Fi или мобильный модем. Туннели VPN, vEthernet Hyper-V/WSL,
+// VirtualBox/VMware и петля сюда не попадают.
+func ifRowCounted(flags uint8, ifType, operStatus uint32) bool {
+	const (
+		flagHardware = 0x01 // битовое поле HardwareInterface (младший бит)
+		flagFilter   = 0x02 // FilterInterface
+		operUp       = 1    // IfOperStatusUp
+	)
+	if flags&flagHardware == 0 || flags&flagFilter != 0 || operStatus != operUp {
+		return false
+	}
+	switch ifType {
+	case 6, // IF_TYPE_ETHERNET_CSMACD (в т.ч. USB-модем, RNDIS)
+		71,       // IF_TYPE_IEEE80211 (Wi-Fi)
+		243, 244: // IF_TYPE_WWANPP / WWANPP2 (мобильная сеть)
+		return true
+	}
+	return false
+}
+
+// netGapReset — перерыв между опросами длиннее этого (сон, гибернация,
+// зависший процесс) — скорость за перерыв не усредняем.
+const netGapReset = 2 * time.Minute
 
 // speedWindow — окно усреднения скорости: значение затухает в ноль за это
 // время простоя и не мигает на редких пакетах.
@@ -82,21 +134,12 @@ func (m *NetMon) Poll() {
 }
 
 func (m *NetMon) poll(baseline bool) {
-	stats, netErr := net.IOCounters(true)
+	counters, netErr := netCounters()
 	if netErr != nil {
-		m.debugf("poll: IOCounters error: %v", netErr)
+		m.debugf("poll: counters error: %v", netErr)
 		return
 	}
 	now := time.Now()
-	counters := map[string][2]uint64{}
-	for _, s := range stats {
-		// локальная петля не считается интернет-трафиком:
-		// Windows — «Loopback Pseudo-Interface 1», Linux — «lo», macOS — «lo0»
-		if strings.Contains(s.Name, "Loopback") || s.Name == "lo" || s.Name == "lo0" {
-			continue
-		}
-		counters[s.Name] = [2]uint64{s.BytesRecv, s.BytesSent}
-	}
 	if baseline || len(m.prev) == 0 || m.lastPoll.IsZero() {
 		m.prev, m.lastPoll = counters, now
 		m.debugf("baseline: %d интерфейсов", len(counters))
@@ -116,34 +159,24 @@ func (m *NetMon) poll(baseline bool) {
 			dUp += int64(c[1] - p[1])
 		}
 	}
+	dt := now.Sub(m.lastPoll)
 	m.prev, m.lastPoll = counters, now
 
-	// Скорость — средняя по окну speedWindow: обновляется на каждом опросе
-	// (в простое затухает в ноль), поэтому не залипает и не мигает.
-	if dDown > 0 || dUp > 0 {
-		m.win = append(m.win, sample{t: now, down: dDown, up: dUp})
+	// Скорость — средняя по окну speedWindow из выборок с их длительностью;
+	// нулевые выборки тоже входят в окно — в простое скорость затухает.
+	if dt > netGapReset {
+		m.win = m.win[:0]
+	} else if dt > 0 {
+		m.win = append(m.win, sample{t: now, dt: dt, down: dDown, up: dUp})
 	}
 	cutoff := now.Add(-speedWindow)
 	i := 0
-	for ; i < len(m.win) && m.win[i].t.Before(cutoff); i++ {
+	for ; i < len(m.win)-1 && !m.win[i].t.After(cutoff); i++ {
 	}
 	if i > 0 {
 		m.win = m.win[i:]
 	}
-	if len(m.win) == 0 {
-		m.downMbps, m.upMbps = 0, 0
-	} else {
-		win := now.Sub(m.win[0].t).Seconds()
-		if win > 0 {
-			var sumDown, sumUp int64
-			for _, s := range m.win {
-				sumDown += s.down
-				sumUp += s.up
-			}
-			m.downMbps = float64(sumDown) * 8 / win / 1e6
-			m.upMbps = float64(sumUp) * 8 / win / 1e6
-		}
-	}
+	m.downMbps, m.upMbps = windowSpeed(m.win)
 	m.debugf("poll: dDown=%d dUp=%d speed=%.1f/%.1f ifaces=%d", dDown, dUp, m.downMbps, m.upMbps, len(counters))
 
 	if dDown == 0 && dUp == 0 {
@@ -239,6 +272,17 @@ func (m *NetMon) Snapshot() NetSnapshot {
 	}
 }
 
+// Rebaseline забывает прошлые счётчики и окно скорости (выход из сна,
+// смена сети): следующий опрос станет новой базовой линией.
+func (m *NetMon) Rebaseline() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.prev = nil
+	m.lastPoll = time.Time{}
+	m.win = nil
+	m.downMbps, m.upMbps = 0, 0
+}
+
 // Save немедленно записывает накопленное на диск.
 func (m *NetMon) Save() {
 	m.mu.Lock()
@@ -255,11 +299,9 @@ func (m *NetMon) saveLocked(now time.Time) {
 	if err != nil {
 		return
 	}
-	tmp := m.path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
-		return
+	if err := writeFileAtomic(m.path, append(data, '\n'), 0o644); err != nil {
+		m.debugf("save: %v", err)
 	}
-	_ = os.Rename(tmp, m.path)
 }
 
 // pruneStore удаляет всё, кроме последних n ключей (формат даты сортируется).

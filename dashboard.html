@@ -16,8 +16,8 @@
     --c-grid:#17171b; --c-grid2:#1f1f24; --c-axis:#1e1e23;
     --c-label:#67676d; --c-line:#ffffff;
     color-scheme:dark;
-    --mono:"Cascadia Mono","JetBrains Mono",Consolas,ui-monospace,monospace;
-    --sans:system-ui,"Segoe UI",Roboto,sans-serif;
+    --mono:"Cascadia Mono",Consolas,ui-monospace,monospace;
+    --sans:"Segoe UI Variable","Segoe UI",system-ui,-apple-system,sans-serif;
   }
   html.light{
     --bg:#f2f2f5; --card:#ffffff; --card2:#ececf0; --border:#d8d8df;
@@ -35,8 +35,12 @@
   body{
     background:var(--bg); color:var(--txt); font-family:var(--sans);
     min-height:100vh; padding:32px 20px 56px;
-    -webkit-font-smoothing:antialiased;
+    font-synthesis:none; /* без искусственных наклона/жирности */
+    font-variant-numeric:tabular-nums; /* цифры не прыгают при обновлении */
+    -webkit-font-smoothing:antialiased; /* тёмная тема по умолчанию */
   }
+  /* светлая тема: субпиксельный ClearType резче на светлом фоне */
+  html.light body{-webkit-font-smoothing:auto}
   .wrap{max-width:1200px;margin:0 auto;display:grid;gap:16px;
     grid-template-columns:minmax(0,1fr);grid-template-areas:"main" "agent"}
   .col-main{grid-area:main;display:flex;flex-direction:column;gap:16px;min-width:0}
@@ -66,7 +70,7 @@
   @keyframes pulse{50%{opacity:.35}}
 
   .head-main{flex:1 1 260px;min-width:0}
-  .head-title{font-size:19px;font-weight:650;letter-spacing:.1px}
+  .head-title{font-size:19px;font-weight:600;letter-spacing:.1px}
   .head-sub{color:var(--dim);font-size:13px;margin-top:3px;font-family:var(--mono)}
   .head-sub b{color:var(--txt2);font-weight:500}
 
@@ -206,7 +210,7 @@
   .modal.show{display:flex}
   .modal-card{background:var(--card);border:1px solid var(--border);
     border-radius:14px;padding:24px;max-width:420px;margin:20px}
-  .m-title{font-size:16px;font-weight:650;margin-bottom:10px}
+  .m-title{font-size:16px;font-weight:600;margin-bottom:10px}
   .m-text{color:var(--dim);font-size:13.5px;line-height:1.65;margin-bottom:20px}
   .m-text b{color:var(--txt2);font-weight:500}
   .m-actions{display:flex;gap:10px;justify-content:flex-end}
@@ -250,7 +254,7 @@
   .empty-big{display:flex;flex-direction:column;align-items:center;gap:6px;
     padding:36px 10px;text-align:center}
   .empty-big .e-ico{font-size:32px;opacity:.8}
-  .empty-big .e-t{font-size:15px;color:var(--txt2);font-weight:550}
+  .empty-big .e-t{font-size:15px;color:var(--txt2);font-weight:600}
   .empty-big .e-s{font-size:12.5px;color:var(--dimmer);font-family:var(--mono)}
   .empty-big .btn{margin-top:12px}
   .hist{padding-top:8px}
@@ -281,7 +285,7 @@
   .an{padding:0;overflow:hidden}
   .an-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;
     padding:18px 22px 0}
-  .an-title{font-size:16px;font-weight:650}
+  .an-title{font-size:16px;font-weight:600}
   .an-hint{color:var(--dimmer);font-size:12px;font-family:var(--mono)}
   .an-head .reset-btn{margin-left:auto}
   .an .filters{padding:14px 22px 0}
@@ -336,7 +340,7 @@
   .cal-head{display:flex;align-items:center;gap:6px;margin-bottom:6px}
   .cal-title{flex:1;text-align:center;font:600 12.5px var(--sans);color:var(--txt2)}
   .cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
-  .cal-grid .wd{font:600 10px var(--mono);color:var(--dimmer);text-align:center;padding:2px 0}
+  .cal-grid .wd{font:600 11px var(--mono);color:var(--dimmer);text-align:center;padding:2px 0}
   .cal-day{position:relative;height:26px;border-radius:6px;display:flex;align-items:center;
     justify-content:center;font:11.5px var(--mono);color:var(--txt2);cursor:pointer;
     border:none;background:transparent;padding:0}
@@ -371,7 +375,7 @@
   /* свёрнутая карточка: остаётся только шапка с титулом и статусом */
   #ndCard.folded>:not(.nd-head),#wifiCard.folded>:not(.nd-head){display:none}
   @media (prefers-reduced-motion: reduce){.nd-chev{transition:none}}
-  .nd-title{font-size:14.5px;font-weight:650}
+  .nd-title{font-size:14.5px;font-weight:600}
   .nd-sub{margin-top:2px;font:11.5px var(--mono);color:var(--dimmer)}
   .nd-status{margin-left:auto;font:11.5px var(--mono);color:var(--dim);text-align:right}
   .nd-status.ok{color:var(--ok)} .nd-status.err{color:var(--bad)} .nd-status.act{color:var(--txt2)}
@@ -404,7 +408,7 @@
   .nd-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
     gap:12px;flex:1;min-width:250px}
   .nd-sec{border:1px solid var(--border);border-radius:10px;padding:10px 12px;min-width:0}
-  .nd-sec h4{margin:0 0 6px;font:650 12px var(--sans);color:var(--txt2)}
+  .nd-sec h4{margin:0 0 6px;font:600 12px var(--sans);color:var(--txt2)}
   .nd-kv{display:flex;justify-content:space-between;gap:10px;align-items:baseline;
     font:11.5px var(--mono);padding:2.5px 0}
   .nd-kv span{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -413,7 +417,7 @@
   .nd-recs{margin-top:14px;border-top:1px solid var(--border);padding-top:12px;
     display:flex;flex-direction:column;gap:8px}
   .nd-recs-head{display:flex;align-items:center;gap:8px}
-  .nd-recs-title{font:650 12px var(--sans);color:var(--txt2);flex:1}
+  .nd-recs-title{font:600 12px var(--sans);color:var(--txt2);flex:1}
   .nd-copy{flex:none;width:26px;height:26px;border-radius:8px;border:1px solid var(--border);
     background:var(--btn);color:var(--dim);cursor:pointer;font:12px var(--mono);line-height:1;
     display:flex;align-items:center;justify-content:center;transition:border-color .15s,color .15s}
@@ -438,8 +442,8 @@
   .wf-band{margin-top:8px;border:1px solid var(--border);border-radius:10px;
     padding:10px 12px 6px;min-width:0}
   .wf-band-head{display:flex;align-items:baseline;gap:10px;margin-bottom:6px}
-  .wf-band-title{font:650 12px var(--sans);color:var(--txt2)}
-  .wf-band-meta{font:10.5px var(--mono);color:var(--dimmer)}
+  .wf-band-title{font:600 12px var(--sans);color:var(--txt2)}
+  .wf-band-meta{font:11px var(--mono);color:var(--dimmer)}
   .wf-bars{display:flex;align-items:flex-end;gap:3px;height:46px}
   .wf-bar{flex:1;min-width:5px;height:100%;display:flex;flex-direction:column;
     justify-content:flex-end}
@@ -448,7 +452,7 @@
   .wf-bar i.warn{background:var(--warn);opacity:.72}
   .wf-bar i.bad{background:var(--bad);opacity:.9}
   .wf-bar.me i{opacity:1;box-shadow:0 0 0 1.5px var(--txt2)}
-  .wf-bar u{display:block;text-decoration:none;font:9px var(--mono);color:var(--dimmer);
+  .wf-bar u{display:block;text-decoration:none;font:11px var(--mono);color:var(--dimmer);
     text-align:center;margin-top:4px;white-space:nowrap;overflow:hidden}
   .wf-bar.me u{color:var(--txt);font-weight:700}
   .wf-bar.dfs u{opacity:.65;text-decoration:underline dotted}
@@ -475,7 +479,7 @@
   .orb-fallback i:first-child{left:31%}
   .orb-fallback i:last-child{left:56%}
   .agent-main{flex:1;min-width:0}
-  .agent-title{font-size:14.5px;font-weight:650}
+  .agent-title{font-size:14.5px;font-weight:600}
   .agent-status{margin-top:2px;font:12px var(--mono);color:var(--dimmer);
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .agent-status.ready{color:var(--ok)}
@@ -492,7 +496,7 @@
   .watch-dot.bad{background:var(--bad);box-shadow:0 0 6px var(--bad)}
   .watch-host{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .watch-rate{color:var(--dim)}
-  .watch-every{color:var(--dimmer);font-size:10.5px}
+  .watch-every{color:var(--dimmer);font-size:11px}
 
   /* анимация инициализации: вертикальный полосатый прогресс (порт
      modern-verticle-progress с 21st.dev) + фаза загрузки */
@@ -530,7 +534,7 @@
   .modal-card{width:min(430px,92vw);background:var(--card);border:1px solid var(--border);border-radius:14px;
     box-shadow:0 18px 60px rgba(0,0,0,.5);padding:20px 18px;display:flex;flex-direction:column;
     align-items:center;gap:12px}
-  .arch-title{font-size:14.5px;font-weight:650}
+  .arch-title{font-size:14.5px;font-weight:600}
   .arch-ask{display:flex;flex-direction:column;gap:10px;align-items:center}
   .arch-ask-text{font-size:12.5px;color:var(--dim);text-align:center;line-height:1.5}
   .arch-ask-btns{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:center}
@@ -705,7 +709,7 @@ try{if(localStorage.getItem("stt_lang")==="en"){document.documentElement.lang="e
       <div class="head-ico" id="hIco"><span class="dot"></span><span class="spin"></span></div>
       <div class="head-main">
         <div class="head-title" id="hTitle" data-i18n="h_title">Мониторинг сети</div>
-        <div class="head-sub">SpeedTestTray · <b>Cloudflare</b> · <span data-i18n="every">каждые</span> <span id="hInterval">10</span> <span data-i18n="min">мин</span></div>
+        <div class="head-sub">SpeedTestTray · <b id="hProv">Cloudflare</b> · <span data-i18n="every">каждые</span> <span id="hInterval">10</span> <span data-i18n="min">мин</span></div>
       </div>
       <div class="head-right">
         <div class="speed-big"><span id="sNow">0.0</span><small data-i18n="mbps_down">↓ Мбит/с</small></div>
@@ -723,7 +727,7 @@ try{if(localStorage.getItem("stt_lang")==="en"){document.documentElement.lang="e
 
   <!-- Последняя проверка -->
   <div class="chip" id="lastChip"></div>
-  <!-- Пауза автопроверок после 429 от Cloudflare -->
+  <!-- Пауза автопроверок после 429 от сервиса замера -->
   <div class="chip" id="pauseChip"></div>
 
   <!-- Анализ сети: диагностика соединения и рекомендации по улучшению -->
@@ -1132,7 +1136,7 @@ ru: {
   arch_import:"⬆ импорт", arch_import_tip:"Загрузить данные из архивного файла",
   clear:"🗑 Очистить", clear_tip:"Удалить все сохранённые измерения",
   conn_lost:"✗ нет связи с приложением — SpeedTestTray запущен?",
-  rate_pause:t=>"⏸ Cloudflare просит паузу (429) — следующая проверка ~"+t,
+  rate_pause:t=>"⏸ Сервис замера просит паузу (429) — следующая проверка ~"+t,
   arch_data:"Архив данных", overwrite:"Перезаписать", skip_matching:"Пропустить пересечения", cancel_l:"отмена",
   agent_title:"ИИ-агент сети", orb_tip:"ИИ-агент сети: нажмите, чтобы инициализировать",
   lang_tip:"Язык интерфейса / Interface language", theme_tip:"Переключить тему",
@@ -1281,7 +1285,7 @@ en: {
   arch_import:"⬆ import", arch_import_tip:"Load data from an archive file",
   clear:"🗑 Clear", clear_tip:"Delete all saved measurements",
   conn_lost:"✗ no connection to the app — is SpeedTestTray running?",
-  rate_pause:t=>"⏸ Cloudflare asked for a pause (429) — next check ~"+t,
+  rate_pause:t=>"⏸ The test service asked for a pause (429) — next check ~"+t,
   arch_data:"Data archive", overwrite:"Overwrite", skip_matching:"Skip matching", cancel_l:"cancel",
   agent_title:"Network AI agent", orb_tip:"Network AI agent: click to initialize",
   lang_tip:"Язык интерфейса / Interface language", theme_tip:"Toggle theme",
@@ -1514,7 +1518,8 @@ const tc = (name, fallback) =>
 const flt = Object.assign({loc:"all", tod:"all", period:"all"},
   JSON.parse(localStorage.getItem("stt_flt") || "{}"));
 const saveFlt = () => localStorage.setItem("stt_flt", JSON.stringify(flt));
-const locOf = e => e.server || "—";
+const PROV_NAMES = {mlab:"M-Lab", librespeed:"LibreSpeed"};
+const locOf = e => (e.server || "—") + (PROV_NAMES[e.prov] ? " · " + PROV_NAMES[e.prov] : "");
 
 function filteredHistory(){
   const h = (st && st.history) || [];
@@ -1855,6 +1860,7 @@ function renderWatch(list){
 /* ── шапка и чип ─────────────────────────────────────────────── */
 function renderHead(){
   $("hInterval").textContent = st.intervalMin;
+  if (st.provName) $("hProv").textContent = st.provName;
   $("sNow").textContent = st.net.downMbps.toFixed(1);
   $("sUp").textContent  = st.net.upMbps.toFixed(1);
   $("sDay").textContent = fmtBytes(st.net.dayDown);
@@ -1913,7 +1919,7 @@ function renderHead(){
       (last.loss>0 ? '<span class="v">'+esc(t("chip_loss", last.loss.toFixed(1)))+'</span>' : '');
   }
 }
-const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 /* ── история: строки-штрихкоды ──────────────────────────────── */
 /* история раскрывается страницами по 10; сброс — при смене фильтров */

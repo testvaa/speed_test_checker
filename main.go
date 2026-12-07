@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -21,7 +22,8 @@ type app struct {
 	reset       chan struct{} // интервал изменился — пересчитать ожидание
 	netReset    chan struct{} // частота опроса сети изменилась
 	running     atomic.Bool   // защита от наложения проверок
-	rateStrikes atomic.Int32  // подряд 429 от Cloudflare (для паузы автопроверок)
+	rateStrikes atomic.Int32  // подряд 429 от сервиса замера (для паузы автопроверок)
+	quietUntil  atomic.Int64  // unix-ms: после пробуждения ошибку сети не тостим
 	ui          *TrayUI
 	notif       notifier
 	netMon      *NetMon
@@ -44,17 +46,36 @@ const landingURL = "https://testvaa.github.io/speed_test_checker/"
 func main() {
 	once := flag.Bool("once", false, T("flag_once"))
 	netmon := flag.Bool("netmon", false, T("flag_netmon"))
+	restarted := flag.Bool("restarted", false, "") // запуск рестартером после обновления
+	prov := flag.String("provider", "", T("flag_provider"))
 	flag.Parse()
 
+	appLogInit(filepath.Dir(configPath()))
 	cfg, cfgPath := LoadConfig(!*once && !*netmon)
 	SetLang(cfg.Lang)
 
 	if *once {
+		if validProvider(*prov) { // разовая проверка другим сервисом, конфиг не меняется
+			cfg.Provider = *prov
+		}
 		runOnce(cfg)
 		return
 	}
 	if *netmon {
 		runNetMonTest(cfgPath)
+		return
+	}
+
+	// один экземпляр: второй запуск открывает дашборд первого и выходит.
+	// После обновления старый процесс ещё может завершаться — ждём дольше.
+	wait := 3 * time.Second
+	if *restarted {
+		wait = 15 * time.Second
+	}
+	if !singleInstanceAcquire(wait) {
+		if b, err := os.ReadFile(dashURLPath(cfgPath)); err == nil && len(b) > 0 {
+			openBrowser(string(b))
+		}
 		return
 	}
 
@@ -73,23 +94,25 @@ func main() {
 	a.agent.SetProviders(a.dash.HistoryCopy, a.netMon.TrafficCopy)
 	a.agent.SetWatchProvider(a.watch.List)
 	a.agent.SetMetaProvider(func() agentMeta {
+		c := a.cfg.Snapshot()
 		return agentMeta{
-			Interval: a.cfg.IntervalMin,
-			DownMB:   a.cfg.DownloadMB,
-			UpMB:     a.cfg.UploadMB,
-			RateMs:   a.cfg.NetRateMs,
+			Interval: c.IntervalMin,
+			DownMB:   c.DownloadMB,
+			UpMB:     c.UploadMB,
+			RateMs:   c.NetRateMs,
 		}
 	})
 	a.agent.SetActions(AgentActions{
 		RunCheck:      a.runNow,
-		SetInterval:   func(m int) int { a.setInterval(m); return a.cfg.IntervalMin },
-		SetDownloadMB: func(v int) int { a.setDownloadMB(v); return a.cfg.DownloadMB },
-		SetUploadMB:   func(v int) int { a.setUploadMB(v); return a.cfg.UploadMB },
+		SetInterval:   func(m int) int { a.setInterval(m); return a.cfg.Snapshot().IntervalMin },
+		SetDownloadMB: func(v int) int { a.setDownloadMB(v); return a.cfg.Snapshot().DownloadMB },
+		SetUploadMB:   func(v int) int { a.setUploadMB(v); return a.cfg.Snapshot().UploadMB },
 		SetLimits: func(b, g float64) (float64, float64) {
 			a.setLimits(b, g)
-			return a.cfg.BadMbps, a.cfg.GoodMbps
+			c := a.cfg.Snapshot()
+			return c.BadMbps, c.GoodMbps
 		},
-		SetNetRate: func(ms int) int { a.setNetRate(ms); return a.cfg.NetRateMs },
+		SetNetRate: func(ms int) int { a.setNetRate(ms); return a.cfg.Snapshot().NetRateMs },
 		ExportArchive: func() (string, error) {
 			p := filepath.Join(filepath.Dir(a.cfgPath),
 				"speedtest-archive-"+time.Now().Format("2006-01-02_15-04")+".jsonl")
@@ -153,18 +176,48 @@ func main() {
 	a.dash.onCheckUpdates = a.checkUpdates
 	a.dash.onToggleAuto = a.setAutoUpdate
 	a.dash.onToggleAutostart = a.setAutostart
-	a.dash.autoStartGet = a.cfg.AutoStartEnabled
+	a.dash.autoStartGet = func() bool { return a.cfg.Snapshot().AutoStartEnabled() }
 	a.dash.onInstallUpdate = a.applyUpdate
 	a.dash.onCancelUpdate = a.cancelUpdate
 	a.dash.Start()
+	if u := a.dash.URL(); u != "" {
+		// адрес для второго запуска exe (он откроет этот дашборд и выйдет)
+		_ = writeFileAtomic(dashURLPath(cfgPath), []byte(u), 0o644)
+	}
 	cleanupUpdateFiles() // хвосты прошлых обновлений (.old/.new)
-	systray.Run(a.onReady, func() {
-		a.netMon.Save()
-		a.agent.Stop() // при выходе останавливаем llama-server
-		a.watch.Stop()
-		a.upd.Stop()     // и закачку обновления, если она шла
-		a.netDiag.Stop() // и диагностику сети, если она шла
-	})
+	trayPanelSetPower(a.onSuspend, a.onResume)
+	systray.Run(a.onReady, a.onExit)
+}
+
+// onExit — порядок выхода: сначала окно панели (WebView2 на своём потоке),
+// затем фоновые задачи, сохранение данных и в конце HTTP-сервер. Каждый
+// шаг ограничен по времени, чтобы выход не зависал.
+func (a *app) onExit() {
+	trayPanelClose(time.Second)
+	a.netMon.Save()
+	a.agent.Stop() // при выходе останавливаем llama-server
+	a.watch.Stop()
+	a.upd.Stop()     // и закачку обновления, если она шла
+	a.netDiag.Stop() // и диагностику сети, если она шла
+	a.dash.Shutdown(2 * time.Second)
+	_ = os.Remove(dashURLPath(a.cfgPath))
+	singleInstanceRelease()
+}
+
+// onSuspend — система засыпает: сохранить трафик и спрятать панель.
+func (a *app) onSuspend() {
+	a.netMon.Save()
+	trayPanelHide()
+}
+
+// onResume — система проснулась: счётчики адаптеров могли обнулиться или
+// смениться (другая сеть), а таймер интервала простоял весь сон. Новая
+// базовая линия трафика и проверка через 20 с, когда поднимется сеть;
+// ошибка в первые 2 минуты — без тоста (сеть ещё подключается).
+func (a *app) onResume() {
+	a.netMon.Rebaseline()
+	a.quietUntil.Store(time.Now().Add(2 * time.Minute).UnixMilli())
+	time.AfterFunc(20*time.Second, a.runNow)
 }
 
 // runNetMonTest — режим -netmon: показывает, что видит монитор трафика.
@@ -184,10 +237,20 @@ func runNetMonTest(cfgPath string) {
 func (a *app) onReady() {
 	a.ui = newTrayUI(a.cfg, a.cfgPath, a.runNow, a.setInterval,
 		a.setDownloadMB, a.setUploadMB, a.setLimits, a.setNotifyMode, a.setLang,
-		a.checkUpdates, a.setAutoUpdate, a.setAutostart, a.applyUpdate)
+		a.checkUpdates, a.setAutoUpdate, a.setAutostart, a.applyUpdate,
+		a.setPanelStyle)
 	a.ui.dashURL = a.dash.URL()
+	a.ui.onProvider = a.setProvider
+	// история замеров для варианта панели «График»: последние удачные замеры
+	a.notif.dashURL = a.dash.URL()
+	a.notif.series = a.graphSeries
+	trayPanelSetSeries(a.graphSeries)
 	a.ui.build()
 	a.ui.updateChanged(a.upd.Snapshot()) // состояние «Обновить и перезапустить»
+	// панель-флайаут: адрес страницы и разогрев WebView2 в фоне — левый
+	// клик открывает панель мгновенно с первого раза
+	trayPanelSetDashURL(a.dash.URL())
+	trayPanelStartInit()
 	go a.safeLoop("loop", a.loop)
 	go a.safeLoop("netLoop", a.netLoop)
 	a.upd.Start() // фоновая проверка обновлений (при включённом автообновлении)
@@ -198,14 +261,7 @@ func (a *app) onReady() {
 func (a *app) safeLoop(name string, f func()) {
 	defer func() {
 		if r := recover(); r != nil {
-			msg := fmt.Sprintf("%s: паника: %v\n%s", name, r, debug.Stack())
-			fmt.Fprintln(os.Stderr, msg)
-			if log, err := os.OpenFile(filepath.Join(filepath.Dir(a.cfgPath), "app_debug.log"),
-				os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
-				t := time.Now().Format("2006-01-02 15:04:05")
-				fmt.Fprintf(log, "%s %s\n", t, msg)
-				log.Close()
-			}
+			appLogf("%s: паника: %v\n%s", name, r, debug.Stack())
 			go a.safeLoop(name, f) // перезапустить цикл
 		}
 	}()
@@ -216,7 +272,7 @@ func (a *app) safeLoop(name string, f func()) {
 // cfg.NetRateMs (селектор «обновление» на дашборде; по умолчанию 2 с).
 func (a *app) netLoop() {
 	rate := func() time.Duration {
-		return time.Duration(nearestNetRateMs(a.cfg.NetRateMs)) * time.Millisecond
+		return time.Duration(nearestNetRateMs(a.cfg.Snapshot().NetRateMs)) * time.Millisecond
 	}
 	t := time.NewTicker(rate())
 	defer t.Stop()
@@ -258,6 +314,9 @@ func backoffMinutes(intervalMin, strikes int) int {
 	if m > 240 {
 		m = 240
 	}
+	if m < intervalMin {
+		m = intervalMin // пауза не бывает короче обычного интервала (>4 ч)
+	}
 	return m
 }
 
@@ -266,7 +325,7 @@ func backoffMinutes(intervalMin, strikes int) int {
 func (a *app) waitInterval() {
 	for {
 		strikes := int(a.rateStrikes.Load())
-		wait := time.Duration(backoffMinutes(a.cfg.IntervalMin, strikes)) * time.Minute
+		wait := time.Duration(backoffMinutes(a.cfg.Snapshot().IntervalMin, strikes)) * time.Minute
 		// индикация: пауза после 429 — когда следующая автопроверка
 		paused := strikes > 0
 		next := time.Now().Add(wait)
@@ -299,15 +358,47 @@ func (a *app) runNow() {
 	}
 }
 
+// updateCfg меняет настройки под cfgMu: fn правит поля и возвращает true,
+// если что-то изменилось, — тогда конфиг сохраняется (вне блокировки).
+func (a *app) updateCfg(fn func(c *Config) bool) bool {
+	cfgMu.Lock()
+	changed := fn(a.cfg)
+	cfgMu.Unlock()
+	if changed {
+		a.saveCfg()
+	}
+	return changed
+}
+
+// setPanelStyle — временный выбор вида панели из её настроек: список/график.
+func (a *app) setPanelStyle(graph bool) {
+	if !a.updateCfg(func(c *Config) bool {
+		if c.PanelGraph == graph {
+			return false
+		}
+		c.PanelGraph = graph
+		return true
+	}) {
+		return
+	}
+	trayPanelRepaint()
+}
+
 func (a *app) setInterval(min int) {
-	if min == a.cfg.IntervalMin {
+	min = clampInt(min, 1, 1440) // как в Config.normalize
+	if !a.updateCfg(func(c *Config) bool {
+		if c.IntervalMin == min {
+			return false
+		}
+		c.IntervalMin = min
+		return true
+	}) {
 		return
 	}
 	a.rateStrikes.Store(0) // пользователь сменил темп — паузу снимаем
-	a.cfg.IntervalMin = min
-	a.saveCfg()
 	a.ui.intervalChanged(min)
 	a.dash.SetInterval(min)
+	trayPanelRepaint()
 	select {
 	case a.reset <- struct{}{}:
 	default:
@@ -315,26 +406,38 @@ func (a *app) setInterval(min int) {
 }
 
 func (a *app) setDownloadMB(mb int) {
-	if mb == a.cfg.DownloadMB {
+	mb = clampInt(mb, 1, 1024)
+	if !a.updateCfg(func(c *Config) bool {
+		if c.DownloadMB == mb {
+			return false
+		}
+		c.DownloadMB = mb
+		return true
+	}) {
 		return
 	}
-	a.cfg.DownloadMB = mb
-	a.saveCfg()
 	a.ui.downloadMBChanged(mb)
+	trayPanelRepaint()
 }
 
 func (a *app) setUploadMB(mb int) {
-	if mb == a.cfg.UploadMB {
+	mb = clampInt(mb, 1, 1024)
+	if !a.updateCfg(func(c *Config) bool {
+		if c.UploadMB == mb {
+			return false
+		}
+		c.UploadMB = mb
+		return true
+	}) {
 		return
 	}
-	a.cfg.UploadMB = mb
-	a.saveCfg()
 	a.ui.uploadMBChanged(mb)
+	trayPanelRepaint()
 }
 
-// setLimits принимает новые границы зон; если «плохо» налегает на «хорошо»,
-// подтягивает вторую границу до ближайшего разумного пресета.
-func (a *app) setLimits(bad, good float64) {
+// limitsFix — если «плохо» налегает на «хорошо», подтянуть вторую
+// границу до ближайшего разумного пресета (чистая функция).
+func limitsFix(bad, good float64) (float64, float64) {
 	if bad >= good {
 		if g := nextAbove(goodChoices, bad); g > 0 {
 			good = g
@@ -345,15 +448,26 @@ func (a *app) setLimits(bad, good float64) {
 			bad = b
 		}
 	}
-	if bad == a.cfg.BadMbps && good == a.cfg.GoodMbps {
+	return bad, good
+}
+
+// setLimits принимает новые границы зон; если «плохо» налегает на «хорошо»,
+// подтягивает вторую границу до ближайшего разумного пресета.
+func (a *app) setLimits(bad, good float64) {
+	bad, good = limitsFix(bad, good)
+	if !a.updateCfg(func(c *Config) bool {
+		if c.BadMbps == bad && c.GoodMbps == good {
+			return false
+		}
+		c.BadMbps, c.GoodMbps = bad, good
+		return true
+	}) {
 		return
 	}
-	a.cfg.BadMbps = bad
-	a.cfg.GoodMbps = good
-	a.saveCfg()
 	a.ui.limitsChanged(bad, good)
 	a.dash.SetLimits(bad, good)
 	a.agent.SetLimits(bad, good)
+	trayPanelRepaint()
 }
 
 // nextAbove — наименьший пресет больше v (0, если такого нет).
@@ -377,13 +491,48 @@ func nextBelow(choices []float64, v float64) float64 {
 	return best
 }
 
-func (a *app) setNotifyMode(mode string) {
-	if mode == a.cfg.NotifyMode {
+// setProvider — сервис замера (трей и панель). Пауза после 429 относилась
+// к прежнему сервису — снимаем её и пересчитываем ожидание.
+func (a *app) setProvider(id string) {
+	if !validProvider(id) {
 		return
 	}
-	a.cfg.NotifyMode = mode
-	a.saveCfg()
+	if !a.updateCfg(func(c *Config) bool {
+		if c.Provider == id {
+			return false
+		}
+		c.Provider = id
+		return true
+	}) {
+		return
+	}
+	a.rateStrikes.Store(0)
+	a.ui.providerChanged(id)
+	a.dash.SetProvider(id)
+	trayPanelRepaint()
+	select {
+	case a.reset <- struct{}{}:
+	default:
+	}
+}
+
+func (a *app) setNotifyMode(mode string) {
+	switch mode {
+	case "all", "problems", "off":
+	default:
+		return
+	}
+	if !a.updateCfg(func(c *Config) bool {
+		if c.NotifyMode == mode {
+			return false
+		}
+		c.NotifyMode = mode
+		return true
+	}) {
+		return
+	}
 	a.ui.notifyModeChanged(mode)
+	trayPanelRepaint()
 }
 
 // checkUpdates — «Проверить обновления» из трея или дашборда.
@@ -393,18 +542,19 @@ func (a *app) checkUpdates() {
 
 // setAutoUpdate переключает автообновление (трей и дашборд).
 func (a *app) setAutoUpdate(on bool) {
-	if on == a.cfg.AutoUpdateEnabled() {
-		if a.ui != nil {
-			a.ui.autoUpdateChanged(on) // галочку всё равно выставим
+	if a.updateCfg(func(c *Config) bool {
+		if c.AutoUpdateEnabled() == on {
+			return false
 		}
-		return
+		c.SetAutoUpdate(on)
+		return true
+	}) {
+		a.upd.SetAuto(on)
 	}
-	a.cfg.SetAutoUpdate(on)
-	a.saveCfg()
-	a.upd.SetAuto(on)
 	if a.ui != nil {
-		a.ui.autoUpdateChanged(on)
+		a.ui.autoUpdateChanged(on) // галочку выставим в любом случае
 	}
+	trayPanelRepaint()
 }
 
 // reconcileAutostart приводит пункт автозапуска в реестре к config.json:
@@ -412,26 +562,27 @@ func (a *app) setAutoUpdate(on bool) {
 // переезда папки), выключен — убедиться, что записи нет. Ошибки молча
 // игнорируются: реестр поправится при следующем переключении галочки.
 func reconcileAutostart(cfg *Config) {
-	_ = autostartSet(cfg.AutoStartEnabled())
+	_ = autostartSet(cfg.Snapshot().AutoStartEnabled())
 }
 
 // setAutostart переключает автозапуск при старте Windows (трей и дашборд).
 func (a *app) setAutostart(on bool) {
-	if on == a.cfg.AutoStartEnabled() {
+	defer trayPanelRepaint()
+	if on == a.cfg.Snapshot().AutoStartEnabled() {
 		if a.ui != nil {
 			a.ui.autostartChanged(on) // галочку всё равно выставим
 		}
 		return
 	}
 	if err := autostartSet(on); err != nil {
+		appLogf("autostart: %v", err)
 		// не вышло — возвращаем галочку в прежнее состояние
 		if a.ui != nil {
 			a.ui.autostartChanged(!on)
 		}
 		return
 	}
-	a.cfg.SetAutoStart(on)
-	a.saveCfg()
+	a.updateCfg(func(c *Config) bool { c.SetAutoStart(on); return true })
 	if a.ui != nil {
 		a.ui.autostartChanged(on)
 	}
@@ -466,10 +617,13 @@ func (a *app) setLang(lang string) {
 	if lang != LangRu && lang != LangEn {
 		return
 	}
-	if lang != a.cfg.Lang {
-		a.cfg.Lang = lang
-		a.saveCfg()
-	}
+	a.updateCfg(func(c *Config) bool {
+		if c.Lang == lang {
+			return false
+		}
+		c.Lang = lang
+		return true
+	})
 	SetLang(lang)
 	a.agent.invalidateDigest() // сводка и промпт — на новом языке
 	if a.ui != nil {
@@ -481,10 +635,13 @@ func (a *app) setLang(lang string) {
 // (селектор «обновление» на дашборде).
 func (a *app) setNetRate(ms int) {
 	ms = nearestNetRateMs(ms)
-	if ms != a.cfg.NetRateMs {
-		a.cfg.NetRateMs = ms
-		a.saveCfg()
-	}
+	a.updateCfg(func(c *Config) bool {
+		if c.NetRateMs == ms {
+			return false
+		}
+		c.NetRateMs = ms
+		return true
+	})
 	a.dash.SetNetRate(ms)
 	select {
 	case a.netReset <- struct{}{}:
@@ -494,7 +651,7 @@ func (a *app) setNetRate(ms int) {
 
 func (a *app) saveCfg() {
 	if err := a.cfg.Save(a.cfgPath); err != nil {
-		fmt.Fprintln(os.Stderr, T("cfg_save_err", a.cfgPath, err))
+		appLogf("%s", T("cfg_save_err", a.cfgPath, err))
 	}
 }
 
@@ -504,9 +661,10 @@ func (a *app) check() {
 	}
 	defer a.running.Store(false)
 
+	cfg := a.cfg.Snapshot() // настройки на всю проверку — без гонок с панелью
 	a.ui.setChecking(true)
 	a.dash.SetChecking(true)
-	res := RunCheck(a.cfg, func(phase string, frac float64) {
+	res := RunCheck(&cfg, func(phase string, frac float64) {
 		a.ui.updateProgress(phase, frac)
 		a.dash.SetProgress(phase, frac)
 	})
@@ -519,14 +677,34 @@ func (a *app) check() {
 		a.rateStrikes.Store(0)
 	}
 	a.ui.apply(res)
-	a.notif.apply(res, a.cfg)
-	a.dash.ApplyResult(res)
+	a.dash.ApplyResult(res) // сначала история — мини-график тоста уже с этим замером
+	trayPanelRepaint()
+	// сразу после пробуждения сеть ещё поднимается: ошибку показываем
+	// в трее и панели, но без тоста
+	if res.Err == "" || time.Now().UnixMilli() >= a.quietUntil.Load() {
+		a.notif.apply(res, &cfg)
+	}
+}
+
+// graphSeries — последние удачные замеры (до 20) для графика панели и
+// мини-графика в тосте.
+func (a *app) graphSeries() []tpGraphPt {
+	es := a.dash.HistoryCopy()
+	const n = 20
+	out := make([]tpGraphPt, 0, n)
+	for i := len(es) - 1; i >= 0 && len(out) < n; i-- {
+		if e := es[i]; e.Err == "" {
+			out = append(out, tpGraphPt{Down: e.Down, Up: e.Up, TS: e.TS})
+		}
+	}
+	slices.Reverse(out)
+	return out
 }
 
 // runOnce — режим -once: полный отчёт в консоль.
 func runOnce(cfg *Config) {
 	attachConsole()
-	fmt.Println(T("once_intro"))
+	fmt.Println(T("once_intro", providerName(cfg.Provider)))
 	start := time.Now()
 	var lastPhase string
 	res := RunCheck(cfg, func(phase string, frac float64) {
@@ -560,14 +738,14 @@ func phaseLabel(phase string) string {
 
 func report(res *Result, start time.Time) string {
 	lines := []string{
-		"──── Speed Test Tray (Cloudflare) ────",
+		"──── Speed Test Tray (" + providerName(res.Provider) + ") ────",
 		fmt.Sprintf(T("rep_down"), res.DownloadMbps, truncMark(res)),
 		fmt.Sprintf(T("rep_up"), res.UploadMbps),
 		fmt.Sprintf(T("rep_ping"), res.PingMs, res.PingDownMs, res.PingUpMs),
 		fmt.Sprintf(T("rep_jitter"), res.JitterMs),
 		fmt.Sprintf(T("rep_loss"), res.LossPct),
 		fmt.Sprintf("IP:          %s (%s)", res.ClientIP, res.IPVersion),
-		fmt.Sprintf(T("rep_net"), res.Network, res.ASN),
+		repNet(res),
 		fmt.Sprintf(T("rep_server"), res.ServerCity, res.Colo),
 		fmt.Sprintf(T("rep_proto"), res.HTTPProtocol),
 		fmt.Sprintf(T("rep_time"), time.Since(start).Round(time.Second)),
@@ -577,4 +755,12 @@ func report(res *Result, start time.Time) string {
 		out += l + "\n"
 	}
 	return out
+}
+
+// repNet — строка «Сеть» отчёта: без «(AS0)», если сервис не сообщил номер AS.
+func repNet(res *Result) string {
+	if res.ASN == 0 {
+		return fmt.Sprintf(T("rep_net0"), res.Network)
+	}
+	return fmt.Sprintf(T("rep_net"), res.Network, res.ASN)
 }
