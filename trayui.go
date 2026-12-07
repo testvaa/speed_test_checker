@@ -963,8 +963,7 @@ func truncate(s string, n int) string {
 // зона, разово до восстановления; "off" — ничего.
 type notifier struct {
 	lowNotified bool
-	dashURL     string             // клик по тосту и кнопка открывают дашборд
-	series      func() []tpGraphPt // последние замеры для мини-графика
+	dashURL     string // клик по тосту открывает дашборд
 }
 
 func (n *notifier) apply(res *Result, cfg *Config) {
@@ -1022,9 +1021,10 @@ func toastAttrib(res *Result) string {
 	return strings.Join(append(parts, ts.Format("15:04")), " · ")
 }
 
-// resultToast — тост с результатом: статус в заголовке, четыре показателя
-// колонками, мини-график последних замеров, кнопка «Открыть дашборд».
-// Штатный результат — без звука, проблема — со звуком.
+// resultToast — компактный тост с результатом: статус в заголовке и четыре
+// показателя колонками; клик по тосту открывает дашборд. Без мини-графика и
+// кнопки — с ними тост выходил вдвое выше. Штатный результат — без звука,
+// проблема — со звуком.
 func (n *notifier) resultToast(res *Result, cfg *Config) toastSpec {
 	level, key := qualityLevel(res.DownloadMbps, res.PingMs, res.LossPct, cfg.BadMbps, cfg.GoodMbps)
 	t := toastSpec{
@@ -1038,11 +1038,7 @@ func (n *notifier) resultToast(res *Result, cfg *Config) toastSpec {
 		},
 		Attrib: toastAttrib(res),
 		Launch: n.dashURL,
-		Button: T("toast_btn_dash"),
 		Silent: level == lvlOK,
-	}
-	if n.series != nil {
-		t.Image = sparkFile(n.series())
 	}
 	return t
 }
@@ -1055,7 +1051,6 @@ func (n *notifier) errorToast(res *Result) toastSpec {
 		IconName: "bad",
 		Attrib:   time.Now().Format("15:04"),
 		Launch:   n.dashURL,
-		Button:   T("toast_btn_dash"),
 	}
 }
 

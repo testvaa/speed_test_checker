@@ -243,7 +243,6 @@ func (a *app) onReady() {
 	a.ui.onProvider = a.setProvider
 	// история замеров для варианта панели «График»: последние удачные замеры
 	a.notif.dashURL = a.dash.URL()
-	a.notif.series = a.graphSeries
 	trayPanelSetSeries(a.graphSeries)
 	a.ui.build()
 	a.ui.updateChanged(a.upd.Snapshot()) // состояние «Обновить и перезапустить»
@@ -677,7 +676,7 @@ func (a *app) check() {
 		a.rateStrikes.Store(0)
 	}
 	a.ui.apply(res)
-	a.dash.ApplyResult(res) // сначала история — мини-график тоста уже с этим замером
+	a.dash.ApplyResult(res) // сначала история — график панели уже с этим замером
 	trayPanelRepaint()
 	// сразу после пробуждения сеть ещё поднимается: ошибку показываем
 	// в трее и панели, но без тоста
@@ -686,8 +685,7 @@ func (a *app) check() {
 	}
 }
 
-// graphSeries — последние удачные замеры (до 20) для графика панели и
-// мини-графика в тосте.
+// graphSeries — последние удачные замеры (до 20) для графика панели.
 func (a *app) graphSeries() []tpGraphPt {
 	es := a.dash.HistoryCopy()
 	const n = 20

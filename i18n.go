@@ -233,14 +233,13 @@ var i18nTable = map[string][2]string{
 	"toast_body":     {"↓ %.1f · ↑ %.1f Мбит/с\nпинг %.0f мс · джиттер %.0f · потери %.1f%%", "↓ %.1f · ↑ %.1f Mbps\nping %.0f ms · jitter %.0f · loss %.1f%%"},
 	"toast_bad_body": {"↓ %.1f Мбит/с — плохо, если ниже %.0f", "↓ %.1f Mbps — bad if below %.0f"},
 
-	// тост с результатом: статусы, подписи колонок, кнопка
-	"toast_ping":     {"Высокий пинг", "High ping"},
-	"toast_loss":     {"Потери пакетов", "Packet loss"},
-	"toast_c_down":   {"↓ Мбит/с", "↓ Mbps"},
-	"toast_c_up":     {"↑ Мбит/с", "↑ Mbps"},
-	"toast_c_ping":   {"пинг, мс", "ping, ms"},
-	"toast_c_loss":   {"потери, %", "loss, %"},
-	"toast_btn_dash": {"Открыть дашборд", "Open dashboard"},
+	// тост с результатом: статусы, подписи колонок
+	"toast_ping":   {"Высокий пинг", "High ping"},
+	"toast_loss":   {"Потери пакетов", "Packet loss"},
+	"toast_c_down": {"↓ Мбит/с", "↓ Mbps"},
+	"toast_c_up":   {"↑ Мбит/с", "↑ Mbps"},
+	"toast_c_ping": {"пинг, мс", "ping, ms"},
+	"toast_c_loss": {"потери, %", "loss, %"},
 
 	// ── netmon.go: единицы ───────────────────────────────────────────
 	"byte_tb": {"%.2f ТБ", "%.2f TB"},
